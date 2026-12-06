@@ -59,6 +59,35 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
+/**
+ * IndexedDB 操作超时（毫秒）
+ *
+ * 失效句柄参与结构化克隆时，某些浏览器的事务既不完成也不报错；
+ * 不加超时会让调用方（打开 / 移除最近工作区）永久等待。
+ */
+const DB_OP_TIMEOUT_MS = 3000;
+
+/** 给任意 Promise 加超时 */
+function withDbTimeout<T>(
+  promise: Promise<T>,
+  ms: number = DB_OP_TIMEOUT_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<T>((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('IndexedDB 操作超时')), ms);
+    promise.then(
+      (value) => {
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        if (timer) clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 // --- filesystem 模式句柄 ---
 
 /**
@@ -69,36 +98,45 @@ function openDB(): Promise<IDBDatabase> {
  */
 export async function saveHandle(handle: FileSystemDirectoryHandle): Promise<void> {
   try {
-    const db = await openDB();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
-      tx.objectStore(INDEXEDDB_STORE).put(handle, INDEXEDDB_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    const db = await withDbTimeout(openDB());
+    await withDbTimeout(
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
+        tx.objectStore(INDEXEDDB_STORE).put(handle, INDEXEDDB_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new Error('事务中止'));
+      }),
+    );
   } catch {
     // 忽略：无法持久化句柄时，下次只能让用户重新选择文件夹
   }
 }
 
 async function loadHandle(): Promise<FileSystemDirectoryHandle | null> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(INDEXEDDB_STORE, 'readonly');
-    const req = tx.objectStore(INDEXEDDB_STORE).get(INDEXEDDB_KEY);
-    req.onsuccess = () => resolve(req.result ?? null);
-    req.onerror = () => reject(req.error);
-  });
+  const db = await withDbTimeout(openDB());
+  return withDbTimeout(
+    new Promise((resolve, reject) => {
+      const tx = db.transaction(INDEXEDDB_STORE, 'readonly');
+      const req = tx.objectStore(INDEXEDDB_STORE).get(INDEXEDDB_KEY);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error ?? new Error('事务中止'));
+    }),
+  );
 }
 
 async function clearHandle(): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
-    tx.objectStore(INDEXEDDB_STORE).delete(INDEXEDDB_KEY);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  const db = await withDbTimeout(openDB());
+  return withDbTimeout(
+    new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
+      tx.objectStore(INDEXEDDB_STORE).delete(INDEXEDDB_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('事务中止'));
+    }),
+  );
 }
 
 // --- 最近打开的工作区 ---
@@ -132,41 +170,58 @@ export interface RecentWorkspace {
 }
 
 async function loadRecentList(): Promise<RecentWorkspace[]> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(INDEXEDDB_STORE, 'readonly');
-    const req = tx.objectStore(INDEXEDDB_STORE).get(RECENTS_KEY);
-    req.onsuccess = () => resolve((req.result as RecentWorkspace[] | undefined) ?? []);
-    req.onerror = () => reject(req.error);
-  });
+  const db = await withDbTimeout(openDB());
+  return withDbTimeout(
+    new Promise((resolve, reject) => {
+      const tx = db.transaction(INDEXEDDB_STORE, 'readonly');
+      const req = tx.objectStore(INDEXEDDB_STORE).get(RECENTS_KEY);
+      req.onsuccess = () => resolve((req.result as RecentWorkspace[] | undefined) ?? []);
+      req.onerror = () => reject(req.error);
+      tx.onabort = () => reject(tx.error ?? new Error('事务中止'));
+    }),
+  );
 }
 
 async function saveRecentList(list: RecentWorkspace[]): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
-    tx.objectStore(INDEXEDDB_STORE).put(list, RECENTS_KEY);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  const db = await withDbTimeout(openDB());
+  return withDbTimeout(
+    new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
+      tx.objectStore(INDEXEDDB_STORE).put(list, RECENTS_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('事务中止'));
+    }),
+  );
 }
 
 /** 探测句柄能否写入时使用的临时键 */
 const RECENTS_PROBE_KEY = 'workspace-recents-probe';
 
+/** 探测写入的超时比普通操作更短：失效句柄可能挂起整个事务 */
+const RECENTS_PROBE_TIMEOUT_MS = 1500;
+
 /** 写入 / 删除按键值（value 为 undefined 时删除，用于探测句柄可否持久化） */
-async function putHandleStore(key: string, value: unknown): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
-    if (value === undefined) {
-      tx.objectStore(INDEXEDDB_STORE).delete(key);
-    } else {
-      tx.objectStore(INDEXEDDB_STORE).put(value, key);
-    }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+async function putHandleStore(
+  key: string,
+  value: unknown,
+  ms: number = DB_OP_TIMEOUT_MS,
+): Promise<void> {
+  const db = await withDbTimeout(openDB(), ms);
+  return withDbTimeout(
+    new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
+      if (value === undefined) {
+        tx.objectStore(INDEXEDDB_STORE).delete(key);
+      } else {
+        tx.objectStore(INDEXEDDB_STORE).put(value, key);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('事务中止'));
+    }),
+    ms,
+  );
 }
 
 /**
@@ -190,7 +245,7 @@ async function persistRecentList(list: RecentWorkspace[]): Promise<void> {
       continue;
     }
     try {
-      await putHandleStore(RECENTS_PROBE_KEY, [item]);
+      await putHandleStore(RECENTS_PROBE_KEY, [item], RECENTS_PROBE_TIMEOUT_MS);
       sanitized.push(item);
     } catch {
       // 该句柄无法写入：只保留名称与时间戳
@@ -198,7 +253,7 @@ async function persistRecentList(list: RecentWorkspace[]): Promise<void> {
     }
   }
   try {
-    await putHandleStore(RECENTS_PROBE_KEY, undefined);
+    await putHandleStore(RECENTS_PROBE_KEY, undefined, RECENTS_PROBE_TIMEOUT_MS);
   } catch {
     // 探测键清理失败不影响结果
   }

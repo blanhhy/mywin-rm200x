@@ -413,6 +413,7 @@ export const useStore = create<StoreState>((set, get) => ({
     if (current && (await isSameDirectoryHandle(current, handle))) return;
 
     set({ workspaceLoading: true, workspaceError: null });
+    let failed = false;
     try {
       // 恢复出来的句柄可能永久无响应，必须加超时，否则会一直卡在加载中
       let permission = await withHandleTimeout(handle.queryPermission({ mode: 'readwrite' }));
@@ -429,19 +430,24 @@ export const useStore = create<StoreState>((set, get) => ({
         set,
       );
     } catch (e) {
+      failed = true;
       // 目录被移动/删除、或句柄已失效：先提示，再从最近列表移除
       set({
         workspaceError: `该目录句柄已失效（${e instanceof Error ? e.message : String(e)}），已从最近列表移除，请重新选择文件夹打开`,
       });
-      try {
-        await removeRecentWorkspace(entry);
-      } catch {
-        // 清理失败不影响错误提示
-      }
+      // 清理放到后台：失效句柄的 IndexedDB 读写可能长时间无响应，
+      // 不能让它拖住"加载中"状态
+      void removeRecentWorkspace(entry)
+        .catch(() => {
+          // 清理失败不影响错误提示
+        })
+        .finally(() => {
+          void loadRecentsInto(set);
+        });
     } finally {
       set({ workspaceLoading: false });
-      await loadRecentsInto(set);
     }
+    if (!failed) await loadRecentsInto(set);
   },
 
   forgetRecentWorkspace: async (entry) => {
