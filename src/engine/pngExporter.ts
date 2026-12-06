@@ -555,12 +555,12 @@ function collectOpaqueColors(canvas: HTMLCanvasElement): Set<number> {
 /**
  * 从对照图片推荐透明色（替换模式）
  *
- * 1. 索引色文件（PNG / BMP）：直接读取调色板 index 0（最准确，
- *    兼容 RTP 素材与工具自身的导出产物）
+ * 1. 索引色文件（PNG / BMP）：读取调色板 index 0（最准确，
+ *    兼容 RTP 素材与工具自身的导出产物）；若当前画面已经用到该颜色则跳过
  * 2. 其他格式：统计不透明颜色的面积，从大到小尝试，
  *    优先选择不与当前画面颜色冲突的颜色（避免导出时把画面误判为透明）
  *
- * 无法推荐时返回 null
+ * 仅在图片无法解码时返回 null
  */
 export async function recommendTransparentColorFromPicture(
   dataUrl: string,
@@ -570,7 +570,13 @@ export async function recommendTransparentColorFromPicture(
   const bytes = dataUrlToBytes(dataUrl);
   if (bytes) {
     const palette0 = parsePalette0(bytes);
-    if (palette0) return palette0;
+    if (palette0) {
+      // 画面（文字/边框/遮罩等）可能已经用了这个颜色；
+      // 直接沿用会让导出把画面像素误判为透明，此时改走策略 2。
+      const rgb = parseColor(palette0);
+      const key = rgb ? (rgb[0] << 16) | (rgb[1] << 8) | rgb[2] : -1;
+      if (key < 0 || !collectOpaqueColors(renderCanvas).has(key)) return palette0;
+    }
   }
 
   // 策略 2：按面积从大到小尝试
@@ -601,7 +607,8 @@ export async function recommendTransparentColorFromPicture(
       return rgbToHex((key >> 16) & 0xff, (key >> 8) & 0xff, key & 0xff);
     }
   }
-  return null;
+  // 对照图的颜色画面全都在用：退而求其次，从画面未使用的颜色里挑一个
+  return pickTransparentColor(renderCanvas);
 }
 
 /**
