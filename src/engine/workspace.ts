@@ -61,14 +61,24 @@ function openDB(): Promise<IDBDatabase> {
 
 // --- filesystem 模式句柄 ---
 
+/**
+ * 保存单个目录句柄用于下次自动恢复
+ *
+ * 部分浏览器（如 Edge 158）已无法把 FileSystemHandle 写入 IndexedDB
+ * （DataError: Failed to write blobs），写入失败不应影响本次打开工作区。
+ */
 export async function saveHandle(handle: FileSystemDirectoryHandle): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
-    tx.objectStore(INDEXEDDB_STORE).put(handle, INDEXEDDB_KEY);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
+      tx.objectStore(INDEXEDDB_STORE).put(handle, INDEXEDDB_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // 忽略：无法持久化句柄时，下次只能让用户重新选择文件夹
+  }
 }
 
 async function loadHandle(): Promise<FileSystemDirectoryHandle | null> {
@@ -102,10 +112,22 @@ const MAX_RECENT_WORKSPACES = 5;
 
 /** 最近打开的工作区条目 */
 export interface RecentWorkspace {
+  /**
+   * 稳定标识
+   *
+   * 旧版本记录没有该字段（按名称 + 时间戳匹配），新增记录一律带上，
+   * 这样删除记录时不需要调用目录句柄（部分浏览器会永久挂起）。
+   */
+  id?: string;
   /** 文件夹名（浏览器不提供完整路径） */
   name: string;
-  /** 目录句柄，可用于重新打开 */
-  handle: FileSystemDirectoryHandle;
+  /**
+   * 目录句柄，可用于重新打开
+   *
+   * 可选：浏览器无法把句柄写入 IndexedDB 时，只能退化为"只记名称"，
+   * 这类记录需要用户重新选择文件夹。
+   */
+  handle?: FileSystemDirectoryHandle;
   lastAccessed: number;
 }
 
@@ -129,13 +151,94 @@ async function saveRecentList(list: RecentWorkspace[]): Promise<void> {
   });
 }
 
-/** 判断两个句柄是否指向同一目录（失效句柄视为不同） */
+/** 探测句柄能否写入时使用的临时键 */
+const RECENTS_PROBE_KEY = 'workspace-recents-probe';
+
+/** 写入 / 删除按键值（value 为 undefined 时删除，用于探测句柄可否持久化） */
+async function putHandleStore(key: string, value: unknown): Promise<void> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(INDEXEDDB_STORE, 'readwrite');
+    if (value === undefined) {
+      tx.objectStore(INDEXEDDB_STORE).delete(key);
+    } else {
+      tx.objectStore(INDEXEDDB_STORE).put(value, key);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/**
+ * 持久化最近列表
+ *
+ * 浏览器升级后，旧版本写入的目录句柄可能会失效：整表写回会报
+ * DataError: Failed to write blobs。此时逐个探测，只去掉写不进去的
+ * 句柄（新记录不受影响），记录本身仍可显示、可删除。
+ */
+async function persistRecentList(list: RecentWorkspace[]): Promise<void> {
+  try {
+    await saveRecentList(list);
+    return;
+  } catch {
+    // 落到下面逐个探测
+  }
+  const sanitized: RecentWorkspace[] = [];
+  for (const item of list) {
+    if (!item.handle) {
+      sanitized.push(item);
+      continue;
+    }
+    try {
+      await putHandleStore(RECENTS_PROBE_KEY, [item]);
+      sanitized.push(item);
+    } catch {
+      // 该句柄无法写入：只保留名称与时间戳
+      sanitized.push({ id: item.id, name: item.name, lastAccessed: item.lastAccessed });
+    }
+  }
+  try {
+    await putHandleStore(RECENTS_PROBE_KEY, undefined);
+  } catch {
+    // 探测键清理失败不影响结果
+  }
+  await saveRecentList(sanitized);
+}
+
+/**
+ * 目录句柄操作超时（毫秒）
+ *
+ * Edge 158 等浏览器中，从 IndexedDB 恢复的目录句柄会出现所有调用
+ * 既不返回也不报错的情况（OPFS 等新句柄正常），不加超时会让
+ * "打开最近工作区"永久卡在加载中、"移除记录"也永远写不回去。
+ */
+export const HANDLE_OP_TIMEOUT_MS = 4000;
+
+/** 给目录句柄操作加超时，超时视为不可用 */
+export async function withHandleTimeout<T>(
+  promise: Promise<T>,
+  ms: number = HANDLE_OP_TIMEOUT_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('目录句柄无响应')), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** 判断两个句柄是否指向同一目录（失效或超时的句柄视为不同） */
 export async function isSameDirectoryHandle(
   a: FileSystemDirectoryHandle,
   b: FileSystemDirectoryHandle,
 ): Promise<boolean> {
   try {
-    return await a.isSameEntry(b);
+    return await withHandleTimeout(a.isSameEntry(b));
   } catch {
     return false;
   }
@@ -153,22 +256,28 @@ export async function listRecentWorkspaces(): Promise<RecentWorkspace[]> {
 /** 记录一次最近打开的工作区（去重后置顶，最多保留 MAX_RECENT_WORKSPACES 条） */
 export async function addRecentWorkspace(handle: FileSystemDirectoryHandle): Promise<void> {
   const list = await loadRecentList();
-  const kept: RecentWorkspace[] = [];
-  for (const item of list) {
-    if (!(await isSameDirectoryHandle(item.handle, handle))) kept.push(item);
-  }
-  kept.unshift({ name: handle.name, handle, lastAccessed: Date.now() });
-  await saveRecentList(kept.slice(0, MAX_RECENT_WORKSPACES));
+  // 按文件夹名去重：不能用 isSameEntry，恢复出来的句柄可能永久挂起
+  const kept = list.filter((item) => item.name !== handle.name);
+  kept.unshift({
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: handle.name,
+    handle,
+    lastAccessed: Date.now(),
+  });
+  await persistRecentList(kept.slice(0, MAX_RECENT_WORKSPACES));
 }
 
-/** 从最近列表移除某个工作区（目录失效时清理） */
-export async function removeRecentWorkspace(handle: FileSystemDirectoryHandle): Promise<void> {
+/** 从最近列表移除某个工作区（目录失效时清理；不触碰目录句柄） */
+export async function removeRecentWorkspace(entry: RecentWorkspace): Promise<void> {
   const list = await loadRecentList();
-  const kept: RecentWorkspace[] = [];
-  for (const item of list) {
-    if (!(await isSameDirectoryHandle(item.handle, handle))) kept.push(item);
-  }
-  await saveRecentList(kept);
+  // 旧记录没有 id：按"名称 + 时间戳"匹配。
+  // 不能按对象引用匹配——IndexedDB 每次读取都会反序列化出新对象。
+  const kept = list.filter((item) =>
+    entry.id
+      ? item.id !== entry.id
+      : !(item.name === entry.name && item.lastAccessed === entry.lastAccessed),
+  );
+  await persistRecentList(kept);
 }
 
 // --- virtual 模式元数据与文件 ---

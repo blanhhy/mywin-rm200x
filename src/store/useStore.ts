@@ -35,6 +35,7 @@ import {
   listRecentWorkspaces,
   removeRecentWorkspace,
   isSameDirectoryHandle,
+  withHandleTimeout,
   type Workspace as WorkspaceInfo,
   type PictureEntry,
   type RecentWorkspace,
@@ -387,6 +388,14 @@ export const useStore = create<StoreState>((set, get) => ({
   openRecentWorkspace: async (entry) => {
     if (get().workspaceLoading) return;
     const handle = entry.handle;
+    if (!handle || typeof handle.queryPermission !== 'function') {
+      // 句柄无法复用：当前浏览器读回的句柄缺少方法（或记录只存了名称），
+      // 只能重新选择文件夹
+      set({
+        workspaceError: '此记录没有可复用的目录句柄（当前浏览器不支持持久化目录），请点击「打开工作区」重新选择文件夹',
+      });
+      return;
+    }
 
     // 已是当前工作区则无需重开
     const current = get().workspace?.handle;
@@ -394,9 +403,10 @@ export const useStore = create<StoreState>((set, get) => ({
 
     set({ workspaceLoading: true, workspaceError: null });
     try {
-      let permission = await handle.queryPermission({ mode: 'readwrite' });
+      // 恢复出来的句柄可能永久无响应，必须加超时，否则会一直卡在加载中
+      let permission = await withHandleTimeout(handle.queryPermission({ mode: 'readwrite' }));
       if (permission === 'prompt') {
-        permission = await handle.requestPermission({ mode: 'readwrite' });
+        permission = await withHandleTimeout(handle.requestPermission({ mode: 'readwrite' }));
       }
       if (permission !== 'granted') {
         set({ workspaceError: '未获得该目录的访问权限' });
@@ -408,9 +418,15 @@ export const useStore = create<StoreState>((set, get) => ({
         set,
       );
     } catch (e) {
-      // 目录被移动/删除等：从最近列表移除，避免留下无法打开的条目
-      await removeRecentWorkspace(handle);
-      set({ workspaceError: `该目录已不可用，已从最近列表移除（${String(e)}）` });
+      // 目录被移动/删除、或句柄已失效：先提示，再从最近列表移除
+      set({
+        workspaceError: `该目录句柄已失效（${e instanceof Error ? e.message : String(e)}），已从最近列表移除，请重新选择文件夹打开`,
+      });
+      try {
+        await removeRecentWorkspace(entry);
+      } catch {
+        // 清理失败不影响错误提示
+      }
     } finally {
       set({ workspaceLoading: false });
       await loadRecentsInto(set);
@@ -418,7 +434,11 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   forgetRecentWorkspace: async (entry) => {
-    await removeRecentWorkspace(entry.handle);
+    try {
+      await removeRecentWorkspace(entry);
+    } catch (e) {
+      set({ workspaceError: `移除记录失败：${String(e)}` });
+    }
     await loadRecentsInto(set);
   },
 
