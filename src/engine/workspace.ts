@@ -601,6 +601,9 @@ async function openWorkspaceViaFileSystem(): Promise<Workspace | null> {
   let handle: FileSystemDirectoryHandle;
   try {
     handle = await window.showDirectoryPicker({
+      // 同一个 id 的选择器会被浏览器记住上次选中的目录；
+      // startIn 只在没有记录时作为初始位置
+      id: 'mywin-workspace',
       mode: 'readwrite',
       startIn: 'documents',
     });

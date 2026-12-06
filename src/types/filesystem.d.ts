@@ -52,6 +52,11 @@ interface FileSystemWritableFileStream {
 interface Window {
   showDirectoryPicker(options?: {
     mode?: 'read' | 'readwrite';
+    /**
+     * 选择器标识：同一 id 的后续调用会定位到上次选择的目录
+     * （由浏览器按源站点记住；部分浏览器未实现时退化为 startIn）
+     */
+    id?: string;
     startIn?: FileSystemHandle | 'desktop' | 'documents' | 'downloads' | 'music' | 'pictures' | 'videos';
   }): Promise<FileSystemDirectoryHandle>;
 
