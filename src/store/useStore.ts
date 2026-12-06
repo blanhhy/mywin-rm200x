@@ -15,7 +15,7 @@ import {
   type AssetCategory,
   type AssetEntry,
 } from '../engine/assetLoader';
-import { loadImage } from '../engine/messageWindow';
+import { loadImage, computeWindowSize } from '../engine/messageWindow';
 import { dataUrlToBytes, parsePalette0 } from '../engine/transparentColorInference';
 import { buildConfigFromMeta, readPictureMeta } from '../engine/pictureMeta';
 import {
@@ -60,6 +60,8 @@ interface StoreState {
   selectedPicture: PictureEntry | null;
   /** 背景参考图片的来源文件名（来自工作区 Picture 时记录，用于随图保存参数） */
   backgroundImageFileName: string | null;
+  /** 背景遮罩图片的来源文件名（来自工作区 Picture 时记录） */
+  backgroundMaskFileName: string | null;
 
   updateConfig: (updater: (config: MessageWindowConfig) => MessageWindowConfig) => void;
   patchConfig: (partial: Partial<MessageWindowConfig>) => void;
@@ -112,12 +114,20 @@ interface StoreState {
     palette0: string | null,
     fileName: string | null,
   ) => void;
+  /** 应用图片遮罩（按图片高度智能选择初始中心） */
+  applyMaskBackground: (
+    image: LoadedImage,
+    palette0: string | null,
+    fileName: string | null,
+  ) => void;
   /** 仅把图片设为参考（对照/覆盖目标） */
   setPictureAsReference: (p: PictureEntry) => void;
   /** 用当前目标图片更新自我维持的背景色（勾选"自我维持"时用） */
   syncSelfSustainBackground: () => void;
   /** 把图库图片设为背景参考 */
   setPictureAsBackground: (p: PictureEntry) => Promise<boolean>;
+  /** 把图库图片设为背景遮罩（仅在标准 320×80 窗口下可用） */
+  setPictureAsBackgroundMask: (p: PictureEntry) => Promise<{ ok: boolean; message: string }>;
   /** 读入图片随图保存的参数并设为参考 */
   editPictureFromMeta: (p: PictureEntry) => Promise<{ ok: boolean; message: string }>;
   /** 检查图片参数能否读入（不修改配置） */
@@ -256,6 +266,7 @@ export const useStore = create<StoreState>((set, get) => ({
   pictures: [],
   selectedPicture: null,
   backgroundImageFileName: null,
+  backgroundMaskFileName: null,
 
   updateConfig: (updater) =>
     set((state) => ({
@@ -593,6 +604,28 @@ export const useStore = create<StoreState>((set, get) => ({
     }));
   },
 
+  applyMaskBackground: (image, palette0, fileName) => {
+    const imageHeight = image instanceof HTMLImageElement ? image.naturalHeight : image.height;
+    // 高图多半是按整屏定位的遮罩，初始放在屏幕中心；
+    // 矮图（窗口大小的素材）多半按窗口定位，初始放在底部窗口中心。
+    const centerX = RPG_CONSTANTS.SCREEN_WIDTH / 2;
+    const centerY =
+      imageHeight > RPG_CONSTANTS.SCREEN_HEIGHT / 2
+        ? RPG_CONSTANTS.SCREEN_HEIGHT / 2
+        : RPG_CONSTANTS.SCREEN_HEIGHT - RPG_CONSTANTS.MESSAGE_BOX_HEIGHT / 2;
+    set((s) => ({
+      backgroundMaskFileName: fileName,
+      config: {
+        ...s.config,
+        backgroundMask: image,
+        backgroundMaskCenterX: centerX,
+        backgroundMaskCenterY: centerY,
+        backgroundMaskTransparentColor: palette0,
+        backgroundMaskUseTransparentColor: palette0 !== null,
+      },
+    }));
+  },
+
   setPictureAsReference: (p) => {
     set({ selectedPicture: p });
     syncFollowTargetSize(p, get, set);
@@ -625,6 +658,34 @@ export const useStore = create<StoreState>((set, get) => ({
     }
   },
 
+  setPictureAsBackgroundMask: async (p) => {
+    const { workspace } = get();
+    if (!workspace) return { ok: false, message: '未打开工作区' };
+    // 遮罩依赖屏幕坐标，只有标准 320×80 窗口才有可截取的底部区域
+    const { width, height } = computeWindowSize(get().config);
+    if (
+      width !== RPG_CONSTANTS.MESSAGE_BOX_WIDTH ||
+      height !== RPG_CONSTANTS.MESSAGE_BOX_HEIGHT
+    ) {
+      return { ok: false, message: '图片遮罩只能在标准 320×80 窗口下使用' };
+    }
+    try {
+      const dataUrl = await readPictureDataUrl(workspace, p);
+      const img = await loadImage(dataUrl);
+      let palette0: string | null = null;
+      try {
+        palette0 = parsePalette0(dataUrlToBytes(dataUrl));
+      } catch {
+        // 解析失败时不启用透明色
+      }
+      get().applyMaskBackground(img, palette0, p.fileName);
+      set((s) => ({ config: { ...s.config, backgroundMode: 'mask' } }));
+      return { ok: true, message: '' };
+    } catch {
+      return { ok: false, message: `无法读取 ${p.fileName}` };
+    }
+  },
+
   editPictureFromMeta: async (p) => {
     const { workspace } = get();
     if (!workspace) return { ok: false, message: '未打开工作区' };
@@ -636,6 +697,7 @@ export const useStore = create<StoreState>((set, get) => ({
         config: { ...s.config, ...restored.config },
         selectedPicture: p,
         backgroundImageFileName: restored.backgroundImageFileName,
+        backgroundMaskFileName: restored.backgroundMaskFileName,
       }));
       return {
         ok: true,

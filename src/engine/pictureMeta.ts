@@ -58,6 +58,15 @@ export interface SerializedFaceSlot {
 export type SerializedBackground =
   | { mode: 'transparent' }
   | { mode: 'solid'; color: string; selfSustaining?: boolean }
+  | {
+      mode: 'mask';
+      image: SerializedBackgroundImage;
+      /** 图片中心在 320×240 屏幕上的坐标 */
+      centerX: number;
+      centerY: number;
+      /** 仅在启用透明色时记录 */
+      transparentColor?: string;
+    }
   | { mode: 'system'; system: SerializedAssetRef; stretch: StretchMode }
   | {
       mode: 'image';
@@ -120,6 +129,7 @@ function serializeFaceSlot(slot: FaceSlot): SerializedFaceSlot {
 function serializeBackground(
   config: MessageWindowConfig,
   backgroundImageFileName: string | null,
+  backgroundMaskFileName: string | null,
 ): SerializedBackground {
   if (config.backgroundMode === 'solid') {
     return {
@@ -134,6 +144,21 @@ function serializeBackground(
       mode: 'system',
       system: serializeSystemRef(config.backgroundSystem),
       stretch: config.backgroundStretch,
+    };
+  }
+  // 选了遮罩模式但没有图片时，实际渲染与透明一致，按透明记录
+  if (config.backgroundMode === 'mask' && config.backgroundMask) {
+    return {
+      mode: 'mask',
+      image: backgroundMaskFileName
+        ? { kind: 'workspacePicture', fileName: backgroundMaskFileName }
+        : { kind: 'placeholder' },
+      centerX: config.backgroundMaskCenterX,
+      centerY: config.backgroundMaskCenterY,
+      ...(config.backgroundMaskUseTransparentColor &&
+      config.backgroundMaskTransparentColor
+        ? { transparentColor: config.backgroundMaskTransparentColor }
+        : {}),
     };
   }
   // 选了图片模式但没有图片时，实际渲染与透明一致，按透明记录
@@ -160,10 +185,12 @@ function serializeBackground(
 /**
  * 由当前配置生成要保存的参数
  * @param backgroundImageFileName 背景参考图片若来自工作区 Picture，传入其文件名
+ * @param backgroundMaskFileName 背景遮罩图片若来自工作区 Picture，传入其文件名
  */
 export function buildPictureMeta(
   config: MessageWindowConfig,
   backgroundImageFileName: string | null,
+  backgroundMaskFileName: string | null,
 ): PictureMeta {
   const { width, height } = computeWindowSize(config);
   // 脸图只在窗口实际尺寸等于 RPG 标准 320×80 时参与渲染
@@ -178,7 +205,11 @@ export function buildPictureMeta(
     customFont: { ...config.customFont },
     standardWindow: config.standardWindow,
     ...(config.standardWindow ? {} : { width, height, padding: { ...config.padding } }),
-    background: serializeBackground(config, backgroundImageFileName),
+    background: serializeBackground(
+      config,
+      backgroundImageFileName,
+      backgroundMaskFileName,
+    ),
     ...(facesAvailable && config.faceLeft.enabled
       ? { faceLeft: serializeFaceSlot(config.faceLeft) }
       : {}),
@@ -231,6 +262,8 @@ export interface RestoredPictureMeta {
   config: Partial<MessageWindowConfig>;
   /** 背景参考图片对应的 Picture 文件名（非工作区图片为 null） */
   backgroundImageFileName: string | null;
+  /** 背景遮罩图片对应的 Picture 文件名（非工作区图片为 null） */
+  backgroundMaskFileName: string | null;
   /** 恢复过程中遇到的问题（素材缺失等） */
   warnings: string[];
 }
@@ -331,6 +364,7 @@ export async function buildConfigFromMeta(
   // 背景
   const background: Partial<MessageWindowConfig> = {};
   let backgroundImageFileName: string | null = null;
+  let backgroundMaskFileName: string | null = null;
   if (meta.background.mode === 'system') {
     background.backgroundMode = 'system';
     background.backgroundSystem = await restoreSystemRef(meta.background.system, warnings);
@@ -339,6 +373,33 @@ export async function buildConfigFromMeta(
     background.backgroundMode = 'solid';
     background.backgroundColor = meta.background.color;
     background.backgroundSelfSustaining = meta.background.selfSustaining ?? false;
+  } else if (meta.background.mode === 'mask') {
+    background.backgroundMode = 'mask';
+    background.backgroundMaskCenterX = meta.background.centerX;
+    background.backgroundMaskCenterY = meta.background.centerY;
+    background.backgroundMaskUseTransparentColor =
+      meta.background.transparentColor !== undefined;
+    background.backgroundMaskTransparentColor = meta.background.transparentColor ?? null;
+
+    if (meta.background.image.kind === 'workspacePicture') {
+      const fileName = meta.background.image.fileName;
+      const dataUrl = await readPictureDataUrlByName(workspace, fileName);
+      if (dataUrl) {
+        try {
+          background.backgroundMask = await loadImage(dataUrl);
+          backgroundMaskFileName = fileName;
+        } catch {
+          background.backgroundMask = null;
+          warnings.push(`无法加载背景遮罩 ${fileName}`);
+        }
+      } else {
+        background.backgroundMask = null;
+        warnings.push(`未找到背景遮罩 ${fileName}`);
+      }
+    } else {
+      background.backgroundMask = null;
+      warnings.push('背景遮罩需要重新选择');
+    }
   } else if (meta.background.mode === 'image') {
     background.backgroundMode = 'image';
     background.backgroundImageCornerThickness = meta.background.cornerThickness;
@@ -397,6 +458,7 @@ export async function buildConfigFromMeta(
       colorSystem,
     },
     backgroundImageFileName,
+    backgroundMaskFileName,
     warnings,
   };
 }

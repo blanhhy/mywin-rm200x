@@ -8,6 +8,7 @@ import {
   type FaceSlot,
 } from '../types/index.js';
 import { SystemImageRenderer, InferredImageRenderer, getSystemImageRenderer, type WindowRenderer } from './systemImage.js';
+import { applyTransparentColor, parseColor } from './colorUtils.js';
 import { renderBitmapText, measureBitmapTextBounds, type BitmapFontId, type FillRegion, type TextColorSource } from './bitmapFontRenderer.js';
 import { renderCustomFontText, measureCustomFontTextBounds } from './customFontRenderer.js';
 
@@ -102,7 +103,13 @@ export function computeWindowSize(
  * 透明与纯色模式没有边框，不提供渲染器，背景由 renderMessageWindow 直接处理。
  */
 function createBackgroundRenderer(config: MessageWindowConfig): WindowRenderer | null {
-  if (config.backgroundMode === 'transparent' || config.backgroundMode === 'solid') return null;
+  if (
+    config.backgroundMode === 'transparent' ||
+    config.backgroundMode === 'solid' ||
+    config.backgroundMode === 'mask'
+  ) {
+    return null;
+  }
   if (config.backgroundMode === 'system') {
     const ref = config.backgroundSystem;
     if (!ref.image) return null;
@@ -135,6 +142,109 @@ function createColorRenderer(config: MessageWindowConfig): SystemImageRenderer |
   const ref = config.colorSystem;
   if (!ref.image) return null;
   return getSystemImageRenderer(ref.image, ref.transparentColor);
+}
+
+/**
+ * 遮罩图片的透明色处理缓存
+ *
+ * 透明色处理需要 getImageData，逐帧做代价太高；按「图片 + 透明色」缓存结果。
+ * 未启用透明色时直接返回原图，不创建任何画布。
+ */
+const maskSourceCache = new WeakMap<
+  LoadedImage,
+  { key: string; canvas: HTMLCanvasElement }
+>();
+
+/** 取遮罩图像源；只有需要处理透明色时才经过离屏画布 */
+function getMaskSource(
+  image: LoadedImage,
+  useTransparentColor: boolean,
+  transparentColor: string | null,
+): CanvasImageSource {
+  const key = useTransparentColor && transparentColor ? transparentColor.toLowerCase() : '';
+  if (!key) return image as CanvasImageSource;
+
+  const cached = maskSourceCache.get(image);
+  if (cached && cached.key === key) return cached.canvas;
+
+  const w = image instanceof HTMLImageElement ? image.naturalWidth : image.width;
+  const h = image instanceof HTMLImageElement ? image.naturalHeight : image.height;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, w);
+  canvas.height = Math.max(1, h);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('无法获取 2D 上下文');
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(image as CanvasImageSource, 0, 0);
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  applyTransparentColor(imageData, parseColor(key));
+  ctx.putImageData(imageData, 0, 0);
+  maskSourceCache.set(image, { key, canvas });
+  return canvas;
+}
+
+/**
+ * 绘制图片遮罩背景
+ *
+ * 与 RPG Maker 的图片显示一致：假想一块 320×240 屏幕，图片按中心坐标绘制其上，
+ * 消息窗口位于屏幕底部 320×80；只截取这一段作为窗口背景。
+ * 这里是纯坐标映射：取「图片矩形」与「窗口矩形」的交集，直接作为源矩形绘制，
+ * 不需要中间屏幕画布。
+ * 依赖屏幕坐标，因此只在标准 320×80 窗口下生效。
+ */
+function drawMaskBackground(
+  ctx: CanvasRenderingContext2D,
+  config: MessageWindowConfig,
+  width: number,
+  height: number,
+): void {
+  const image = config.backgroundMask;
+  if (!image) return;
+  if (
+    width !== RPG_CONSTANTS.MESSAGE_BOX_WIDTH ||
+    height !== RPG_CONSTANTS.MESSAGE_BOX_HEIGHT
+  ) {
+    return;
+  }
+
+  const sourceW = image instanceof HTMLImageElement ? image.naturalWidth : image.width;
+  const sourceH = image instanceof HTMLImageElement ? image.naturalHeight : image.height;
+  if (sourceW <= 0 || sourceH <= 0) return;
+
+  // 图片在 320×240 屏幕上的左上角
+  const imageX = Math.round(config.backgroundMaskCenterX - sourceW / 2);
+  const imageY = Math.round(config.backgroundMaskCenterY - sourceH / 2);
+
+  // 窗口在屏幕上的区域：底部 320×80
+  const clipX = 0;
+  const clipY = RPG_CONSTANTS.SCREEN_HEIGHT - height;
+
+  // 图片矩形 ∩ 窗口矩形
+  const sx = Math.max(0, clipX - imageX);
+  const sy = Math.max(0, clipY - imageY);
+  const ex = Math.min(sourceW, clipX + width - imageX);
+  const ey = Math.min(sourceH, clipY + height - imageY);
+  const drawW = ex - sx;
+  const drawH = ey - sy;
+  if (drawW <= 0 || drawH <= 0) return;
+
+  const source = getMaskSource(
+    image,
+    config.backgroundMaskUseTransparentColor,
+    config.backgroundMaskTransparentColor,
+  );
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(
+    source,
+    sx,
+    sy,
+    drawW,
+    drawH,
+    imageX + sx - clipX,
+    imageY + sy - clipY,
+    drawW,
+    drawH,
+  );
 }
 
 /**
@@ -260,6 +370,9 @@ export function renderMessageWindow(
     // 纯色背景：整窗填充单一 RGB 颜色，不绘制边框
     ctx.fillStyle = config.backgroundColor;
     ctx.fillRect(0, 0, width, height);
+  } else if (config.backgroundMode === 'mask') {
+    // 图片遮罩：按屏幕坐标摆放图片，只取底部窗口区域
+    drawMaskBackground(ctx, config, width, height);
   } else if (bgRenderer) {
     bgRenderer.drawBackground(ctx, 0, 0, width, height, config.backgroundStretch === 'stretch');
   }

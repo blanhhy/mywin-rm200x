@@ -33,6 +33,7 @@ export default function Preview() {
   const overwritePictureToWorkspace = useStore((s) => s.overwritePictureToWorkspace);
   const refreshPicture = useStore((s) => s.refreshPicture);
   const backgroundImageFileName = useStore((s) => s.backgroundImageFileName);
+  const backgroundMaskFileName = useStore((s) => s.backgroundMaskFileName);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [transparentColor, setTransparentColor] = useState(recommendTransparentColor());
   /** 勾选后，预览把透明区域显示为透明色，而不是棋盘格下的真透明 */
@@ -245,7 +246,7 @@ export default function Preview() {
             await savePictureMeta(
               workspace,
               savedName,
-              buildPictureMeta(config, backgroundImageFileName),
+              buildPictureMeta(config, backgroundImageFileName, backgroundMaskFileName),
             );
           } catch {
             // 参数写入失败不影响图片本身

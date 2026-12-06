@@ -208,6 +208,7 @@ function PictureDrawer() {
   const editPictureFromMeta = useStore((s) => s.editPictureFromMeta);
   const setPictureAsReference = useStore((s) => s.setPictureAsReference);
   const setPictureAsBackground = useStore((s) => s.setPictureAsBackground);
+  const setPictureAsBackgroundMask = useStore((s) => s.setPictureAsBackgroundMask);
   const checkPictureMeta = useStore((s) => s.checkPictureMeta);
   const deletePicture = useStore((s) => s.deletePicture);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -302,7 +303,7 @@ function PictureDrawer() {
   const openMenu = (x: number, y: number, picture: PictureEntry) => {
     // 菜单尺寸固定，靠近视口边缘时向内收，避免长按在屏幕角落时菜单被截断
     const MENU_W = 180;
-    const MENU_H = 150;
+    const MENU_H = 180;
     const left = Math.max(8, Math.min(x, window.innerWidth - MENU_W - 8));
     const top = Math.max(8, Math.min(y, window.innerHeight - MENU_H - 8));
     suppressClickRef.current = true;
@@ -310,7 +311,7 @@ function PictureDrawer() {
   };
 
   const handleMenuAction = async (
-    action: 'edit' | 'reference' | 'background' | 'delete',
+    action: 'edit' | 'reference' | 'background' | 'mask' | 'delete',
   ) => {
     if (!menu) return;
     const picture = menu.picture;
@@ -324,6 +325,9 @@ function PictureDrawer() {
     } else if (action === 'background') {
       const ok = await setPictureAsBackground(picture);
       if (!ok) setNotice(`无法读取 ${picture.fileName}，无法设为背景`);
+    } else if (action === 'mask') {
+      const result = await setPictureAsBackgroundMask(picture);
+      if (!result.ok) setNotice(result.message);
     } else {
       const hasMeta = workspace ? await pictureMetaExists(workspace, picture.fileName) : false;
       setRestoreParams(false);
@@ -614,10 +618,13 @@ function PictureDrawer() {
             重新编辑
           </button>
           <button role="menuitem" onClick={() => handleMenuAction('reference')}>
-            设为参考
+            打开图片
           </button>
           <button role="menuitem" onClick={() => handleMenuAction('background')}>
-            设为背景
+            参考系统背景
+          </button>
+          <button role="menuitem" onClick={() => handleMenuAction('mask')}>
+            设为背景遮罩
           </button>
           <button role="menuitem" onClick={() => handleMenuAction('delete')}>
             删除图片

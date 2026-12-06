@@ -46,7 +46,7 @@ export const RPG_CONSTANTS = {
 /** 文字兜底色：白色（没有 System 配色、或字号非 12px 时使用） */
 export const DEFAULT_TEXT_RGB = 0xffffff;
 
-export type BackgroundMode = 'transparent' | 'solid' | 'system' | 'image';
+export type BackgroundMode = 'transparent' | 'solid' | 'mask' | 'system' | 'image';
 
 export type StretchMode = 'stretch' | 'tile';
 
@@ -189,6 +189,19 @@ export interface MessageWindowConfig {
    * 需要配合覆盖模式（有目标图片）使用。
    */
   backgroundSelfSustaining: boolean;
+  /**
+   * 图片遮罩：把图片按屏幕坐标放在 320×240 画布上，再截取底部 320×80 作为窗口背景
+   *
+   * 只能用于标准 320×80 窗口（模拟 RM2k 常见的异形背景做法）。
+   */
+  backgroundMask: LoadedImage | null;
+  /** 遮罩图片中心在 320×240 屏幕上的坐标 */
+  backgroundMaskCenterX: number;
+  backgroundMaskCenterY: number;
+  /** 是否把遮罩图片的透明色视为透明 */
+  backgroundMaskUseTransparentColor: boolean;
+  /** 遮罩图片的透明色（通常取 PNG / BMP 调色板 idx-0） */
+  backgroundMaskTransparentColor: string | null;
   /** 当 backgroundMode='system' 时使用 */
   backgroundSystem: SystemImageRef;
   /** 当 backgroundMode='image' 时使用 */
@@ -240,6 +253,11 @@ export const DEFAULT_CONFIG: MessageWindowConfig = {
   backgroundMode: 'system',
   backgroundColor: '#000000',
   backgroundSelfSustaining: false,
+  backgroundMask: null,
+  backgroundMaskCenterX: RPG_CONSTANTS.SCREEN_WIDTH / 2,
+  backgroundMaskCenterY: RPG_CONSTANTS.SCREEN_HEIGHT - RPG_CONSTANTS.MESSAGE_BOX_HEIGHT / 2,
+  backgroundMaskUseTransparentColor: false,
+  backgroundMaskTransparentColor: null,
   backgroundSystem: { name: 'System', image: null, transparentColor: '#000000' },
   backgroundImage: null,
   backgroundImageCornerThickness: 8,

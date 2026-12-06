@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useStore } from '../../store/useStore';
-import { loadImage } from '../../engine/messageWindow';
+import { loadImage, computeWindowSize } from '../../engine/messageWindow';
 import { dataUrlToBytes, parsePalette0 } from '../../engine/transparentColorInference';
 import { readPictureDataUrl } from '../../engine/workspace';
 import { canvasTo8bitPNG, pickTransparentColor } from '../../engine/pngExporter';
@@ -20,6 +20,7 @@ export default function BackgroundTab() {
     config,
     updateConfig,
     applyReferenceBackground,
+    applyMaskBackground,
     workspace,
     saveAssetToWorkspace,
     selectedPicture,
@@ -28,6 +29,7 @@ export default function BackgroundTab() {
   const [systemPickerOpen, setSystemPickerOpen] = useState(false);
   const [frameEditorOpen, setFrameEditorOpen] = useState(false);
   const [referenceDragOver, setReferenceDragOver] = useState(false);
+  const [maskDragOver, setMaskDragOver] = useState(false);
   /** 待保存的 System 预览图（null 表示未打开"创建 System"弹窗） */
   const [systemPreview, setSystemPreview] = useState<HTMLCanvasElement | null>(null);
   const [systemName, setSystemName] = useState('System');
@@ -45,6 +47,12 @@ export default function BackgroundTab() {
     cctx.drawImage(systemPreview, 0, 0, 64, 32, 0, 0, 64, 32);
     return crop.toDataURL('image/png');
   }, [systemPreview]);
+
+  /** 遮罩依赖屏幕坐标，只在标准 320×80 窗口下可用（与脸图一致） */
+  const { width: winWidth, height: winHeight } = computeWindowSize(config);
+  const maskAvailable =
+    winWidth === RPG_CONSTANTS.MESSAGE_BOX_WIDTH &&
+    winHeight === RPG_CONSTANTS.MESSAGE_BOX_HEIGHT;
 
   /** 应用可视化框选的结果：同时更新角框/边框厚度与底纹区域 */
   const handleFrameApply = (corner: number, edge: number, rect: TileRect) => {
@@ -159,6 +167,21 @@ export default function BackgroundTab() {
     applyReferenceBackground(img, palette0, null);
   };
 
+  const handleMaskUpload = async (file: File) => {
+    const url = URL.createObjectURL(file);
+    const img = await loadImage(url);
+
+    let palette0: string | null = null;
+    try {
+      const buffer = await file.arrayBuffer();
+      palette0 = parsePalette0(buffer);
+    } catch {
+      // 解析失败，不使用透明色
+    }
+
+    applyMaskBackground(img, palette0, null);
+  };
+
   const handleReferenceDragOver = (e: React.DragEvent<HTMLLabelElement>) => {
     if (!e.dataTransfer.types.includes('application/x-mywin-picture')) return;
     e.preventDefault();
@@ -195,6 +218,43 @@ export default function BackgroundTab() {
       // 解析失败，不使用透明色
     }
     applyReferenceBackground(img, palette0, pic.fileName);
+  };
+
+  const handleMaskDragOver = (e: React.DragEvent<HTMLLabelElement>) => {
+    if (!e.dataTransfer.types.includes('application/x-mywin-picture')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    setMaskDragOver(true);
+  };
+
+  const handleMaskDragLeave = () => setMaskDragOver(false);
+
+  const handleMaskDrop = async (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    setMaskDragOver(false);
+    const fileName =
+      e.dataTransfer.getData('application/x-mywin-picture') ||
+      e.dataTransfer.getData('text/plain');
+    if (!fileName) return;
+    const pic = useStore.getState().pictures.find((p) => p.fileName === fileName);
+    if (!pic) return;
+    const workspace = useStore.getState().workspace;
+    if (!workspace) return;
+
+    let picDataUrl: string;
+    try {
+      picDataUrl = await readPictureDataUrl(workspace, pic);
+    } catch {
+      return;
+    }
+    const img = await loadImage(picDataUrl);
+    let palette0: string | null = null;
+    try {
+      palette0 = parsePalette0(dataUrlToBytes(picDataUrl));
+    } catch {
+      // 解析失败，不使用透明色
+    }
+    applyMaskBackground(img, palette0, pic.fileName);
   };
 
   /** 角框边长；底纹框若吸附在左上角角框上则跟着移动 */
@@ -281,6 +341,17 @@ export default function BackgroundTab() {
             <input
               type="radio"
               name="bg-mode"
+              checked={config.backgroundMode === 'mask'}
+              onChange={() => handleModeChange('mask')}
+              disabled={!maskAvailable}
+              title={!maskAvailable ? '目前无法使用，因为窗口大小不是标准 320×80' : ''}
+            />
+            图片遮罩
+          </label>
+          <label className="radio-row">
+            <input
+              type="radio"
+              name="bg-mode"
               checked={config.backgroundMode === 'system'}
               onChange={() => handleModeChange('system')}
             />
@@ -328,6 +399,110 @@ export default function BackgroundTab() {
             </small>
           )}
         </div>
+      )}
+
+      {config.backgroundMode === 'mask' && (
+        <>
+          <div className="field-group">
+            <label className="field-label">遮罩图片</label>
+            <label
+              className={`upload-btn ${maskDragOver ? 'drag-over' : ''}`}
+              onDragOver={handleMaskDragOver}
+              onDragLeave={handleMaskDragLeave}
+              onDrop={handleMaskDrop}
+            >
+              选择图片或从右侧图库拖入…
+              <input
+                type="file"
+                accept="image/png,image/bmp"
+                hidden
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleMaskUpload(f);
+                }}
+              />
+            </label>
+            {config.backgroundMask && (
+              <div className="image-preview">
+                <img
+                  src={
+                    config.backgroundMask instanceof HTMLImageElement
+                      ? config.backgroundMask.src
+                      : ''
+                  }
+                  alt="Mask"
+                  style={{ maxWidth: 200, imageRendering: 'pixelated' }}
+                />
+              </div>
+            )}
+          </div>
+          <div className="field-group">
+            <label className="field-label">中心坐标</label>
+            <div className="tile-rect-row">
+              <label>
+                X
+                <input
+                  type="number"
+                  className="number-input"
+                  value={config.backgroundMaskCenterX}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isNaN(v)) return;
+                    updateConfig((c) => ({
+                      ...c,
+                      backgroundMaskCenterX: Math.round(v),
+                    }));
+                  }}
+                />
+              </label>
+              <label>
+                Y
+                <input
+                  type="number"
+                  className="number-input"
+                  value={config.backgroundMaskCenterY}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isNaN(v)) return;
+                    updateConfig((c) => ({
+                      ...c,
+                      backgroundMaskCenterY: Math.round(v),
+                    }));
+                  }}
+                />
+              </label>
+            </div>
+            <small className="field-hint">
+              相对于游戏屏幕（320×240）的坐标，窗口在底部
+            </small>
+          </div>
+          <div className="field-group">
+            <div className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={config.backgroundMaskUseTransparentColor}
+                onChange={(e) =>
+                  updateConfig((c) => ({
+                    ...c,
+                    backgroundMaskUseTransparentColor: e.target.checked,
+                  }))
+                }
+                disabled={!config.backgroundMaskTransparentColor}
+              />
+              <span>
+                使用透明色
+                {config.backgroundMaskTransparentColor
+                  ? `（${config.backgroundMaskTransparentColor.toUpperCase()}）`
+                  : '（未检测到调色板）'}
+              </span>
+            </div>
+          </div>
+          {!maskAvailable && (
+            <small className="warning-banner">
+              当前窗口不是标准 320×80，图片遮罩不会生效。
+            </small>
+          )}
+        </>
       )}
 
       {config.backgroundMode === 'system' && (
@@ -538,7 +713,8 @@ export default function BackgroundTab() {
       )}
 
       {config.backgroundMode !== 'transparent' &&
-        config.backgroundMode !== 'solid' && (
+        config.backgroundMode !== 'solid' &&
+        config.backgroundMode !== 'mask' && (
         <div className="field-group">
           <label className="field-label">绘制模式</label>
           <div className="radio-stack">
