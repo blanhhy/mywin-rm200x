@@ -271,12 +271,26 @@ EasyRPG 默认字体（`font.cpp:632-659`）：
 
 ### 5.7 本工具实现要点（Web Canvas）
 
-- 字形渲染：用 `fillText` 配合 `textBaseline = 'top'`，`fillStyle = system 色块颜色`
-- 像素化效果：`ctx.imageSmoothingEnabled = false`，字体大小固定 12px
+- 字形渲染：用 `fillText` 配合 `textBaseline = 'alphabetic'`，基线取 12px 字形的墨迹顶部；
+  覆盖率按阈值二值化为 1-bit
+- 像素化效果：`ctx.imageSmoothingEnabled = false`；替换字体的 CSS 字号自动检测为
+  能产生 12px 字形的尺寸（不一定等于 12）
 - 阴影：先在 `(x+1, y+1)` 用阴影色绘制一遍，再在 `(x, y)` 用主色绘制
 - 全角/半角宽度：通过 `ctx.measureText` 测量，或按字符 Unicode 范围判断（CJK → 12px，ASCII → 6px）
 - 控制符解析：按 `Game_Message::ParseParam`（`game_message.cpp:188`）逐字符扫描到匹配的 `]`，
   支持参数内嵌套 `\v[N]`（如 `\c[\v[2]]`），不能用正则 `\\c\[(\d*)\]` 提取
+
+### 5.8 RPG 文本与自由文本的边界
+
+本工具渲染的文字是 **RPG 消息文本**，不是画布上的自由文本对象：
+
+- 字形格固定为 12px 全角 / 6px 半角，行高 = 12 + 行间距
+- 完整支持控制码、ExFont、System 色盘；`\c[RRGGBB]` 保留为扩展色
+- 允许把内置位图字体替换成 12px 像素字体（如 SimSun、文泉驿点阵）。
+  有的字体在 CSS 12px 下不落在 12×12 网格上，渲染器会自动检测能产生
+  12px 字形的 CSS 字号，并始终按 1-bit 阈值输出
+- `\r` 固定占半角字宽 6px，`\p` 固定占 1px；宽度不随字体或字号变化
+- 字号、字间距、任意位置、任意颜色与特效不属于 RPG 文本，留给未来的自由文本组件
 
 ---
 

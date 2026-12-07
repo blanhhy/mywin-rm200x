@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useStore } from '../../store/useStore';
 import { DEFAULT_CONFIG, type SystemImageRef } from '../../types';
-import { findNativePixelSize } from '../../engine/customFontRenderer';
 import SystemPicker, { type SystemPickerValue } from '../pickers/SystemPicker';
 import FontPicker, { type FontPickerValue } from '../pickers/FontPicker';
 
@@ -47,44 +46,27 @@ export default function TextTab() {
     }));
   };
 
-  const handleFontNumber =
-    (key: 'size' | 'letterSpacing' | 'lineSpacing', min: number, max: number) =>
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const v = Number(e.target.value);
-      if (e.target.value === '' || Number.isNaN(v)) return;
-      updateConfig((c) => ({
-        ...c,
-        customFont: {
-          ...c.customFont,
-          [key]: Math.min(max, Math.max(min, Math.round(v))),
-        },
-      }));
-    };
+  const handleLineSpacing = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const v = Number(e.target.value);
+    if (e.target.value === '' || Number.isNaN(v)) return;
+    updateConfig((c) => ({
+      ...c,
+      customFont: {
+        ...c.customFont,
+        lineSpacing: Math.min(64, Math.max(-64, Math.round(v))),
+      },
+    }));
+  };
 
-  /** 还原字号、间距与行距（字体与阴影开关保留） */
+  /** 还原行距（字体与阴影开关保留） */
   const handleRestoreFont = () => {
     updateConfig((c) => ({
       ...c,
       customFont: {
         ...c.customFont,
-        size: DEFAULT_CONFIG.customFont.size,
-        letterSpacing: DEFAULT_CONFIG.customFont.letterSpacing,
         lineSpacing: DEFAULT_CONFIG.customFont.lineSpacing,
       },
     }));
-  };
-
-  const handlePixelPerfectChange = (checked: boolean) => {
-    updateConfig((c) => {
-      const next = { ...c.customFont, pixelPerfect: checked };
-      if (checked) {
-        // 勾选像素完美时，自动切换到字体真正对齐像素网格的原生尺寸
-        // （例如"文泉驿点阵宋体 12px"实际要 15px 才落在设计网格上）
-        const native = findNativePixelSize(next);
-        if (native !== null) next.size = native;
-      }
-      return { ...c, customFont: next };
-    });
   };
 
   return (
@@ -163,34 +145,14 @@ export default function TextTab() {
             <button type="button" className="upload-btn" onClick={handleFontClear}>清除</button>
           )}
         </div>
+        {fontSelected && (
+          <small className="field-hint">
+            替换字体需提供 12px 像素字形（如 SimSun、文泉驿点阵）；渲染器会自动检测原生像素尺寸。
+          </small>
+        )}
       </div>
 
       <div className="field-group">
-        <div className={`size-row ${fontSelected ? '' : 'disabled'}`}>
-          <span className="field-label">字号</span>
-          <input
-            type="number"
-            className="number-input"
-            value={font.size}
-            min={1}
-            max={256}
-            disabled={!fontSelected}
-            onChange={handleFontNumber('size', 1, 256)}
-          />
-          <span className="field-label">px</span>
-        </div>
-        <div className="size-row">
-          <span className="field-label">间距</span>
-          <input
-            type="number"
-            className="number-input"
-            value={font.letterSpacing}
-            min={-64}
-            max={64}
-            onChange={handleFontNumber('letterSpacing', -64, 64)}
-          />
-          <span className="field-label">px</span>
-        </div>
         <div className="size-row">
           <span className="field-label">行距</span>
           <input
@@ -199,7 +161,7 @@ export default function TextTab() {
             value={font.lineSpacing}
             min={-64}
             max={64}
-            onChange={handleFontNumber('lineSpacing', -64, 64)}
+            onChange={handleLineSpacing}
           />
           <span className="field-label">px</span>
         </div>
@@ -216,22 +178,13 @@ export default function TextTab() {
           />
           <span>绘制阴影</span>
         </label>
-        <label className={`checkbox-row ${fontSelected ? '' : 'disabled'}`}>
-          <input
-            type="checkbox"
-            checked={font.pixelPerfect}
-            disabled={!fontSelected}
-            onChange={(e) => handlePixelPerfectChange(e.target.checked)}
-          />
-          <span>像素完美</span>
-        </label>
       </div>
 
       <div className="field-group">
         <button className="action-btn" onClick={handleRestoreFont}>
           还原设置
         </button>
-        <small className="field-hint">把字号、间距与行距还原为默认值。</small>
+        <small className="field-hint">把行距还原为默认值。</small>
       </div>
 
       <SystemPicker

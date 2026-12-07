@@ -1,14 +1,16 @@
-// 自定义字体渲染器
+// RPG 文本的字体替换渲染器
 //
-// 用户可以选择本机已安装字体或导入字体文件，替代内置的 12px 位图字体。
-// 与位图字体渲染的差异：
-//   - 字号、字间距、行间距、阴影开关可调
-//   - 默认直接 fillText，保留浏览器自身的抗锯齿与微调（适用绝大多数字体）
-//   - 可选的"像素完美"模式：超采样栅格化后按源像素块二值化，
-//     专门给"设计网格与画布像素对齐"的像素字体用
-//     （这类字体在原生字号下会被抗锯齿填平 1px 缝隙）
-//   - 只有实际字形为 12px 时能用 System 色盘（\c[n]）；其他尺寸一律白色兜底，
-//     想换色只能用 \c[RRGGBB] 扩展语法
+// 这里只处理 RPG 文本语义，不处理自由文本：
+//   - 字形格固定为 12px 全角 / 6px 半角，行高 = 12 + 行间距
+//   - 完整支持控制码、ExFont、System 色盘与 \c[RRGGBB] 扩展色
+//   - 颜色始终按像素位置从 System 色块取色（不再判断字号）
+//   - 始终输出 1-bit 清晰字形，不暴露像素完美开关
+//
+// 替换字体只允许「能提供 12px 像素字形」的字体（如 SimSun、文泉驿点阵）。
+// 有的字体在 CSS 12px 下并不落在 12×12 网格上（例如文泉驿点阵 12px 需要 15px），
+// 所以这里会自动检测能产生 12px 字形的 CSS 字号。
+//
+// 与将来自由文本组件的区别：没有字号、字间距、任意位置与任意颜色。
 
 import { RPG_CONSTANTS, DEFAULT_TEXT_RGB, type CustomFontConfig } from '../types/index.js';
 import { parseText, type FillRegion, type TextColorSource } from './bitmapFontRenderer.js';
@@ -17,39 +19,27 @@ import { isExFontCode, getExFontGlyphData } from './exfont.js';
 /** 解析出的行类型（复用 bitmapFontRenderer 的解析结果，不额外导出内部类型） */
 type ParsedLine = ReturnType<typeof parseText>[number];
 
-/** 掩码阈值：覆盖率 ≥ 该值算作被点亮的像素（保证 1-bit 输出） */
-const ALPHA_THRESHOLD = 128;
-
 /**
- * 像素完美模式的超采样倍率
+ * 清晰化阈值：覆盖率 ≥ 该值才算点亮
  *
- * 8px 这类超小字号下，浏览器会把 1px 宽的缝隙填平（还受 TrueType 微调影响），
- * 必须放大后按源像素块求平均才能还原设计网格。
- *
- * 但 12px 及以上（例如文泉驿点阵 12px：unitsPerEm=1500，正好 12 像素）
- * 原生字号本身就与设计网格对齐，直接按 1:1 二值化即可还原点阵；
- * 再放大反而会被逐 ppem 的微调指令挪动轮廓，导致块均值对不齐、缺笔画。
- * 所以只在字号小于 FONT_HEIGHT(12) 时才超采样。
+ * RPG 文本输出是 1-bit 的。12px 原生字形本身落在像素网格上，
+ * 抗锯齿产生的外围虚边（alpha 80~140）应当被丢弃。
  */
-const SUPERSAMPLE_MIN = 4;
-const SUPERSAMPLE_TARGET_PX = 32;
+const CRISP_ALPHA_THRESHOLD = 224;
 
-function supersampleOf(size: number): number {
-  if (size >= RPG_CONSTANTS.FONT_HEIGHT) return 1;
-  return Math.max(SUPERSAMPLE_MIN, Math.ceil(SUPERSAMPLE_TARGET_PX / size));
-}
+const FONT_HEIGHT = RPG_CONSTANTS.FONT_HEIGHT; // 12
+const FULL_WIDTH = RPG_CONSTANTS.FULL_WIDTH; // 12
+const HALF_WIDTH = RPG_CONSTANTS.HALF_WIDTH; // 6
 
 /** 几何参数：渲染与测量共用，保证两者一致 */
 interface FontGeometry {
   family: string;
+  /** 实际使用的 CSS 字号；可能是 15px 这类非 12 的值，用于产生 12px 像素字形 */
   size: number;
-  letterSpacing: number;
-  /** 行高 = 字号 + 行间距 */
+  /** 行高 = 12 + 行间距 */
   lineHeight: number;
-  /** 基线到字盒顶部的距离 */
+  /** 基线到字盒顶部的距离（按 12px 字形的墨迹顶部对齐） */
   ascent: number;
-  /** 字盒底部到基线的距离 */
-  descent: number;
 }
 
 /** 落地字形：x 为整数像素位置 */
@@ -67,7 +57,7 @@ interface PlacedGlyph {
 /** 一行的排版结果 */
 interface LineLayout {
   glyphs: PlacedGlyph[];
-  /** 行宽（不含最后一个字形之后的字间距） */
+  /** 行宽 */
   width: number;
   /** 相对行原点的填充区域 */
   fills: { x: number; w: number; expandY: number }[];
@@ -85,48 +75,6 @@ function getMeasureContext(): CanvasRenderingContext2D {
 
 function fontSpec(geo: FontGeometry): string {
   return `${geo.size}px "${geo.family}"`;
-}
-
-/** 解析字体几何参数（字号取整，字盒高由字体自身度量决定） */
-function resolveGeometry(font: CustomFontConfig): FontGeometry {
-  const family = font.family ?? '';
-  const size = Math.max(1, Math.round(font.size));
-  const ctx = getMeasureContext();
-  ctx.font = `${size}px "${family}"`;
-  const metrics = ctx.measureText('Mg');
-  // 像素完美模式按"墨迹顶部"对齐：点阵字体的大写字高往往比字体度量小 1~2px
-  // （文泉驿 15px 时 fontBoundingBoxAscent=12，而 CJK 实际墨迹只有 10px），
-  // 用字体度量会把字整体压低，二值化后和内置点阵错位。
-  const inkAscent = font.pixelPerfect
-    ? Math.round(ctx.measureText('永').actualBoundingBoxAscent)
-    : 0;
-  const ascent =
-    inkAscent > 0 ? inkAscent : Math.ceil(metrics.fontBoundingBoxAscent ?? size * 0.8);
-  const descent = Math.ceil(metrics.fontBoundingBoxDescent ?? size * 0.2);
-  return {
-    family,
-    size,
-    letterSpacing: font.letterSpacing,
-    lineHeight: Math.max(1, size + font.lineSpacing),
-    ascent,
-    descent,
-  };
-}
-
-/**
- * 字形是否正好是 12px 点阵尺寸
- *
- * System 色盘是按像素位置从 16×16 色块取色的，只有 12px 字形能和内置字体一样
- * 对上色块，所以只允许这个尺寸查色盘。
- *
- * 判断依据是实际字形尺寸，而不是 CSS 字号：点阵字体的 em 常常大于字形本身
- * （"文泉驿点阵宋体 12px"要用 15px 才能落在设计网格上，但字形就是 12px）。
- * 全角字符的步进宽度在 12px 字形下正好是 12，用它来识别最可靠。
- */
-function isTwelvePixelGlyph(geo: FontGeometry): boolean {
-  const ctx = getMeasureContext();
-  ctx.font = fontSpec(geo);
-  return Math.abs(ctx.measureText('永').width - RPG_CONSTANTS.FULL_WIDTH) < 0.5;
 }
 
 /**
@@ -162,44 +110,75 @@ function probeMidRatio(family: string, size: number): number {
 }
 
 /**
- * 找出字体真正落在像素网格上的字号（点阵字体的原生尺寸）
+ * 字体原生 12px 像素尺寸缓存
  *
- * 只返回过渡像素占比接近 0 的候选；普通轮廓字体在任何字号下都达不到这个条件，
- * 因此返回 null，调用方保持用户当前字号即可。
- * 有多个候选时（原生尺寸的整数倍也对齐），取距离当前字号最近的一个。
+ * 只缓存成功结果：字体尚未注册时测出来的 null 不能永久缓存，
+ * 否则字体加载完成后会一直回退到 12px。
  */
-export function findNativePixelSize(font: CustomFontConfig): number | null {
-  const family = font.family;
-  if (!family) return null;
+const nativeSizeCache = new Map<string, number>();
 
-  const requested = Math.max(1, Math.round(font.size));
-  const lo = Math.max(4, Math.floor(requested * 0.5));
-  const hi = Math.min(96, Math.ceil(requested * 2));
+/**
+ * 找出能产生 12px 全角字形的 CSS 字号
+ *
+ * 检测条件：
+ *   - 全角字形步进宽度 ≈ 12px
+ *   - 中间过渡像素占比接近 0（轮廓落在整数像素网格上）
+ *
+ * 没有找到时返回 null，调用方回退到 CSS 12px。
+ */
+function detectNativeSize(family: string): number | null {
+  if (!family) return null;
+  const cached = nativeSizeCache.get(family);
+  if (cached !== undefined) return cached;
+
+  const ctx = getMeasureContext();
   let best: number | null = null;
   let bestScore = Infinity;
-  for (let n = lo; n <= hi; n++) {
+  // 12px 像素字形的 CSS 字号通常落在 8..32 之间
+  for (let n = 8; n <= 32; n++) {
+    ctx.font = `${n}px "${family}"`;
+    if (Math.abs(ctx.measureText('永').width - FULL_WIDTH) >= 0.5) continue;
     if (probeMidRatio(family, n) >= 0.05) continue;
-    const score = Math.abs(n - requested);
+    const score = Math.abs(n - FONT_HEIGHT);
     if (score < bestScore) {
       bestScore = score;
       best = n;
     }
   }
+  if (best !== null) nativeSizeCache.set(family, best);
   return best;
+}
+
+/** 解析字体几何参数（字号自动检测，行高按 RPG 的 12px 字形计算） */
+function resolveGeometry(font: CustomFontConfig): FontGeometry {
+  const family = font.family ?? '';
+  const size = detectNativeSize(family) ?? FONT_HEIGHT;
+  const ctx = getMeasureContext();
+  ctx.font = `${size}px "${family}"`;
+  // 按 12px 字形的墨迹顶部对齐：点阵字体的字体度量往往比实际墨迹大 1~2px
+  const inkAscent = Math.round(ctx.measureText('永').actualBoundingBoxAscent);
+  const metrics = ctx.measureText('Mg');
+  const ascent =
+    inkAscent > 0 ? inkAscent : Math.ceil(metrics.fontBoundingBoxAscent ?? size * 0.8);
+  return {
+    family,
+    size,
+    lineHeight: Math.max(1, FONT_HEIGHT + font.lineSpacing),
+    ascent,
+  };
 }
 
 /**
  * 解析某一段文字的着色方式
- * \c[RRGGBB] 显式颜色优先；否则只有 12px 字形能查 System 色盘，其余一律白色
+ * \c[RRGGBB] 显式颜色优先；否则按 System 色盘逐像素取色。
+ * 没有 System 配色时用白色兜底。
  */
 function resolveSegmentPaint(
   seg: ParsedLine['segments'][number],
-  geo: FontGeometry,
   colorSource: TextColorSource | null,
 ): { rgb: number | null; colorIndex: number } {
   if (seg.rgb !== undefined) return { rgb: seg.rgb, colorIndex: seg.color };
-  // rgb = null：交给绘制阶段按 System 色盘逐像素取色（与内置位图字体一致）
-  if (colorSource && isTwelvePixelGlyph(geo)) return { rgb: null, colorIndex: seg.color };
+  if (colorSource) return { rgb: null, colorIndex: seg.color };
   return { rgb: DEFAULT_TEXT_RGB, colorIndex: seg.color };
 }
 
@@ -214,23 +193,19 @@ function layoutLine(
   const glyphs: PlacedGlyph[] = [];
   const fills: LineLayout['fills'] = [];
   let penX = 0;
-  let lastWasGlyph = false;
   for (const seg of line.segments) {
-    // 填充分隔：\r 占半字号宽、\p 占 1px 宽，不画字形
+    // 填充分隔：\r 固定占半角字宽 6px、\p 固定占 1px，不画字形
     if (seg.fillKind !== undefined) {
-      const w = seg.fillKind === 'half' ? Math.round(geo.size / 2) : 1;
+      const w = seg.fillKind === 'half' ? HALF_WIDTH : 1;
       fills.push({ x: Math.round(penX), w, expandY: seg.fillExpandY ?? 0 });
       penX += w;
-      lastWasGlyph = false;
       continue;
     }
-    const paint = resolveSegmentPaint(seg, geo, colorSource);
+    const paint = resolveSegmentPaint(seg, colorSource);
     for (const ch of seg.text) {
-      // ExFont 图标与字体无关，按字号（正方形）占位；
-      // 交给字体本身绘制会被当成缺失字形显示成方框
+      // ExFont 图标固定 12×12，不跟随字体步进
       const isIcon = isExFontCode(ch.codePointAt(0) ?? 0);
-      // 逐字符累加小数位置、落地时取整，保证间距均匀且不出现半像素
-      const advance = isIcon ? geo.size : ctx.measureText(ch).width;
+      const advance = isIcon ? FULL_WIDTH : ctx.measureText(ch).width;
       glyphs.push({
         ch,
         x: Math.round(penX),
@@ -238,13 +213,12 @@ function layoutLine(
         rgb: paint.rgb,
         colorIndex: paint.colorIndex,
       });
-      penX += advance + geo.letterSpacing;
-      lastWasGlyph = true;
+      penX += advance;
     }
   }
   return {
     glyphs,
-    width: Math.max(0, lastWasGlyph ? penX - geo.letterSpacing : penX),
+    width: Math.max(0, penX),
     fills,
   };
 }
@@ -252,89 +226,58 @@ function layoutLine(
 /**
  * 栅格化一组字形，返回每个源像素的覆盖率（0..255）
  *
- * 像素完美模式下会先放大到 4 倍以上再按源像素块求平均，
- * 这样 8px 这类小字号里被抗锯齿填平的 1px 缝隙才能还原。
- * 普通模式按原生尺寸栅格化，保留浏览器自己的抗锯齿。
+ * RPG 文本只接受 12px 原生字形，因此这里始终按原生尺寸栅格化，
+ * 不做超采样；清晰化交给后面的阈值处理。
  */
 function coverageOf(
   geo: FontGeometry,
   glyphs: PlacedGlyph[],
   wSrc: number,
   hSrc: number,
-  pixelPerfect: boolean,
-): { cov: Uint8ClampedArray; ss: number } {
-  const ss = pixelPerfect ? supersampleOf(geo.size) : 1;
+): Uint8ClampedArray {
   const cv = document.createElement('canvas');
-  cv.width = wSrc * ss;
-  cv.height = hSrc * ss;
+  cv.width = wSrc;
+  cv.height = hSrc;
   const ctx = cv.getContext('2d', { willReadFrequently: true })!;
-  ctx.font = `${geo.size * ss}px "${geo.family}"`;
+  ctx.font = fontSpec(geo);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#ffffff';
   for (const g of glyphs) {
-    // ExFont 图标不经过字体：直接用 1-bit 掩码按字号缩放绘制
+    // ExFont 图标不经过字体：直接用 1-bit 掩码按 12px 绘制
     const code = g.ch.codePointAt(0) ?? 0;
-    if (isExFontCode(code) && drawExFontGlyph(ctx, code, g.x * ss, geo, ss)) continue;
-    ctx.fillText(g.ch, g.x * ss, geo.ascent * ss);
+    if (isExFontCode(code) && drawExFontGlyph(ctx, code, g.x, geo)) continue;
+    ctx.fillText(g.ch, g.x, geo.ascent);
   }
   const src = ctx.getImageData(0, 0, cv.width, cv.height).data;
   const cov = new Uint8ClampedArray(wSrc * hSrc);
-
-  if (ss === 1) {
-    for (let i = 0; i < cov.length; i++) cov[i] = src[i * 4 + 3];
-    return { cov, ss };
-  }
-
-  const area = ss * ss;
-  const hiW = wSrc * ss;
-  for (let py = 0; py < hSrc; py++) {
-    for (let px = 0; px < wSrc; px++) {
-      let sum = 0;
-      for (let dy = 0; dy < ss; dy++) {
-        const base = ((py * ss + dy) * hiW + px * ss) * 4 + 3;
-        for (let dx = 0; dx < ss; dx++) sum += src[base + dx * 4];
-      }
-      cov[py * wSrc + px] = sum / area;
-    }
-  }
-  return { cov, ss };
+  for (let i = 0; i < cov.length; i++) cov[i] = src[i * 4 + 3];
+  return cov;
 }
 
 /**
- * 把一个 ExFont 图标按字号缩放画进覆盖率画布
+ * 把一个 ExFont 图标画进覆盖率画布
  *
- * 图标为 12×12 的 1-bit 掩码，这里按字号（正方形）最近邻放大，
- * 底边贴基线（与内置位图字体同一行内的高度一致）。
+ * 图标为 12×12 的 1-bit 掩码；底边贴基线，与内置位图字体同一行内的高度一致。
  *
  * @returns false 表示 exfont 未加载，调用方回退到字体自身的绘制
  */
 function drawExFontGlyph(
   ctx: CanvasRenderingContext2D,
   code: number,
-  xHi: number,
+  x: number,
   geo: FontGeometry,
-  ss: number,
 ): boolean {
   const data = getExFontGlyphData(code);
   if (!data) return false;
 
-  const iconSize = Math.max(1, Math.round(geo.size));
-  const left = xHi;
-  const top = (geo.ascent - iconSize) * ss;
-  const span = iconSize * ss;
-  const scaleCoord = (v: number) => Math.round((v * span) / RPG_CONSTANTS.FULL_WIDTH);
-
-  for (let y = 0; y < RPG_CONSTANTS.FONT_HEIGHT; y++) {
+  const top = geo.ascent - FONT_HEIGHT;
+  for (let y = 0; y < FONT_HEIGHT; y++) {
     const row = data[y] || 0;
     if (row === 0) continue;
-    const y0 = top + scaleCoord(y);
-    const h = Math.max(1, top + scaleCoord(y + 1) - y0);
-    for (let x = 0; x < RPG_CONSTANTS.FULL_WIDTH; x++) {
-      if ((row & (1 << x)) === 0) continue;
-      const x0 = left + scaleCoord(x);
-      const w = Math.max(1, left + scaleCoord(x + 1) - x0);
-      ctx.fillRect(x0, y0, w, h);
+    for (let x0 = 0; x0 < FONT_HEIGHT; x0++) {
+      if ((row & (1 << x0)) === 0) continue;
+      ctx.fillRect(x + x0, top + y, 1, 1);
     }
   }
   return true;
@@ -389,7 +332,7 @@ interface LayerPaint {
  * 绘制一层字形（阴影层或文字层）
  *
  * 覆盖率决定 alpha；颜色可以整层统一，也可以按像素位置从 System 色块取，
- * 和内置位图字体的着色方式完全一致。
+ * 和内置位图字体的着色方式完全一致。所有像素统一做 1-bit 阈值处理。
  */
 function drawLayer(
   ctx: CanvasRenderingContext2D,
@@ -399,15 +342,10 @@ function drawLayer(
   hSrc: number,
   originX: number,
   lineTop: number,
-  pixelPerfect: boolean,
   paint: LayerPaint,
   colorSource: TextColorSource | null,
 ): void {
-  const { cov, ss } = coverageOf(geo, glyphs, wSrc, hSrc, pixelPerfect);
-  // 原生尺寸下只保留"实心核心"像素：网格对齐的点阵字体在 15px 时，
-  // 核心笔画 alpha 在 224 以上，而笔画外还挂着一圈 alpha 80~140 的虚边
-  // （Chrome 的抗锯齿），阈值 128 会把它们也点亮，看起来就是"字外多了像素"。
-  const threshold = pixelPerfect ? (ss === 1 ? 224 : ALPHA_THRESHOLD) : 0;
+  const cov = coverageOf(geo, glyphs, wSrc, hSrc);
 
   const block =
     paint.rgb === null && paint.src && colorSource
@@ -423,11 +361,8 @@ function drawLayer(
   for (let py = 0; py < hSrc; py++) {
     for (let px = 0; px < wSrc; px++) {
       let alpha = cov[py * wSrc + px];
-      if (alpha === 0) continue;
-      if (pixelPerfect) {
-        if (alpha < threshold) continue;
-        alpha = 255;
-      }
+      if (alpha < CRISP_ALPHA_THRESHOLD) continue;
+      alpha = 255;
       const idx = (py * wSrc + px) * 4;
       if (block) {
         const { dx, dy } = cellCoord(glyphs, px, py);
@@ -436,7 +371,7 @@ function drawLayer(
         dst[idx + 1] = block[si + 1];
         dst[idx + 2] = block[si + 2];
         // 色块像素是透明色（alpha=0）时不绘制：阴影色为透明色时阴影应不可见
-        alpha = Math.round((alpha * block[si + 3]) / 255);
+        alpha = block[si + 3];
       } else {
         dst[idx] = solidR;
         dst[idx + 1] = solidG;
@@ -465,7 +400,6 @@ function drawLine(
   layout: LineLayout,
   originX: number,
   lineTop: number,
-  pixelPerfect: boolean,
   paintOf: (g: PlacedGlyph) => LayerPaint,
   colorSource: TextColorSource | null,
 ): void {
@@ -473,7 +407,7 @@ function drawLine(
   if (glyphs.length === 0) return;
   // 阴影右下偏移 1px，多留 2px 余量避免最右侧字形被裁切
   const wSrc = Math.max(1, Math.ceil(layout.width) + 2);
-  const hSrc = Math.max(1, geo.ascent + geo.descent + 1);
+  const hSrc = Math.max(FONT_HEIGHT + 2, geo.ascent + 2);
 
   const samePaint = (a: PlacedGlyph, b: PlacedGlyph) =>
     a.rgb === b.rgb && a.colorIndex === b.colorIndex;
@@ -489,7 +423,6 @@ function drawLine(
         hSrc,
         originX,
         lineTop,
-        pixelPerfect,
         paintOf(glyphs[start]),
         colorSource,
       );
@@ -511,7 +444,7 @@ export interface CustomFontRenderOptions {
   onFillRegion?: (region: FillRegion) => void;
 }
 
-/** 用自定义字体绘制文字（阴影先画、文字后画，避免阴影盖住字形内部像素） */
+/** 用替换字体绘制 RPG 文本（阴影先画、文字后画，避免阴影盖住字形内部像素） */
 export function renderCustomFontText(opts: CustomFontRenderOptions): void {
   const { ctx, text, x, y, font, colorSource, onFillRegion } = opts;
   if (!font.family) return;
@@ -529,7 +462,7 @@ export function renderCustomFontText(opts: CustomFontRenderOptions): void {
         x: x + f.x,
         y: lineTop - f.expandY,
         w: f.w,
-        h: geo.size + f.expandY * 2,
+        h: FONT_HEIGHT + f.expandY * 2,
       });
     }
     return { layout, lineTop };
@@ -543,7 +476,7 @@ export function renderCustomFontText(opts: CustomFontRenderOptions): void {
       : { rgb: 0x000000, src: null };
     for (const { layout, lineTop } of rows) {
       if (layout.glyphs.length === 0) continue;
-      drawLine(ctx, geo, layout, x + 1, lineTop + 1, font.pixelPerfect, () => shadowPaint, colorSource);
+      drawLine(ctx, geo, layout, x + 1, lineTop + 1, () => shadowPaint, colorSource);
     }
   }
 
@@ -554,13 +487,13 @@ export function renderCustomFontText(opts: CustomFontRenderOptions): void {
       : { rgb: g.rgb, src: null };
   for (const { layout, lineTop } of rows) {
     if (layout.glyphs.length === 0) continue;
-    drawLine(ctx, geo, layout, x, lineTop, font.pixelPerfect, textPaintOf, colorSource);
+    drawLine(ctx, geo, layout, x, lineTop, textPaintOf, colorSource);
   }
 }
 
 /**
- * 计算自定义字体文本绘制后的总尺寸（用于自适应窗口大小）
- * 最后一行只占字盒高度（ascent + descent），不留尾部空行
+ * 计算替换字体文本绘制后的总尺寸（用于自适应窗口大小）
+ * 最后一行只占 12px 字形高度，不留尾部空行
  */
 export function measureCustomFontTextBounds(
   text: string,
@@ -576,6 +509,6 @@ export function measureCustomFontTextBounds(
   }
   return {
     width: maxW,
-    height: (lines.length - 1) * geo.lineHeight + geo.ascent + geo.descent,
+    height: (lines.length - 1) * geo.lineHeight + FONT_HEIGHT,
   };
 }

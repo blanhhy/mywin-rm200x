@@ -43,7 +43,7 @@ export const RPG_CONSTANTS = {
   },
 } as const;
 
-/** 文字兜底色：白色（没有 System 配色、或字号非 12px 时使用） */
+/** 文字兜底色：白色（没有 System 配色时使用） */
 export const DEFAULT_TEXT_RGB = 0xffffff;
 
 export type BackgroundMode = 'transparent' | 'solid' | 'mask' | 'system' | 'image';
@@ -125,11 +125,18 @@ export function createSingleFaceSlots(options: {
 }
 
 /**
- * 自定义字体设置
+ * RPG 文本的字体替换设置
  *
- * family 为 null 时表示未使用自定义字体，改用内置 12px 位图字体。
- * 只有 12px 支持 System 色盘（\c[n]），其他字号一律用白色兜底，
- * 想换色只能用 \c[RRGGBB] 扩展语法。
+ * 这是 RPG 文本的「换字体」，不是自由文本的字体对象：
+ *   - 字形格固定为 12px 全角 / 6px 半角，行高 = 12 + 行间距
+ *   - 完整支持控制码、ExFont、System 色盘与 \c[RRGGBB] 扩展色
+ *   - 只有行间距与阴影开关可调，没有字号与字间距
+ *
+ * 替换字体需要能提供 12px 像素字形（如 SimSun、文泉驿点阵）。
+ * 渲染器会自动检测能产生 12px 字形的 CSS 字号，
+ * 因为有的字体在 CSS 12px 下并不落在 12×12 网格上。
+ *
+ * family 为 null 时表示使用内置 12px 位图字体。
  */
 export interface CustomFontConfig {
   /** 字体来源：本机已安装字体 / 导入的字体文件 */
@@ -138,20 +145,10 @@ export interface CustomFontConfig {
   label: string;
   /** CSS font-family 名；null 表示未使用自定义字体 */
   family: string | null;
-  /** 字号（像素） */
-  size: number;
-  /** 字间距（像素，可为负） */
-  letterSpacing: number;
-  /** 行间距（像素，行高 = 字号 + 行间距） */
+  /** 行间距（像素，行高 = 12 + 行间距） */
   lineSpacing: number;
   /** 是否绘制阴影 */
   shadow: boolean;
-  /**
-   * 像素完美模式：超采样后按源像素块二值化
-   * 只对"设计网格与画布像素整数对齐"的像素字体有用（如 8px 点阵字体），
-   * 普通轮廓字体请保持关闭，否则抗锯齿边缘会被整块丢弃，导致缺笔画。
-   */
-  pixelPerfect: boolean;
 }
 
 /** 已添加到字体选择器列表的字体条目 */
@@ -168,7 +165,7 @@ export interface CustomFontEntry {
 export interface MessageWindowConfig {
   // === 文字设置 ===
   text: string;
-  /** 自定义字体设置（family 为 null 时使用内置位图字体） */
+  /** RPG 文本的字体替换设置（family 为 null 时使用内置位图字体） */
   customFont: CustomFontConfig;
 
   // === 窗口设置 ===
@@ -232,11 +229,8 @@ export const DEFAULT_CONFIG: MessageWindowConfig = {
     source: 'local',
     label: '',
     family: null,
-    size: RPG_CONSTANTS.FONT_HEIGHT,
-    letterSpacing: 0,
     lineSpacing: 4,
     shadow: true,
-    pixelPerfect: false,
   },
 
   standardWindow: true,

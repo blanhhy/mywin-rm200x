@@ -62,7 +62,6 @@ export function computeWindowSize(
         config.text,
         resolveDefaultFontId(options.defaultBitmapFontId),
         bitmapLineHeight(config),
-        config.customFont.letterSpacing,
       );
   // 左右脸图各自占用的宽度（右侧只有脸图 + 左间距，文字从 0 开始）
   const faceWidth =
@@ -402,8 +401,6 @@ export function renderMessageWindow(
         rendererId: colorRenderer.id,
         getColorSrcPos: (idx) => colorRenderer.getColorSrcPosition(idx),
         shadowSrcPos: colorRenderer.getShadowSrcPosition(),
-        getColorRGB: (idx) => colorRenderer.getColorRGB(idx),
-        shadowRGB: colorRenderer.getShadowRGB(),
       }
     : null;
 
@@ -411,7 +408,7 @@ export function renderMessageWindow(
   const textY = contentY;
 
   if (config.customFont.family) {
-    // 自定义字体：字号/间距/阴影可调，12px 才用 System 色盘
+    // 替换字体：行距/阴影可调，始终使用 System 色盘
     renderCustomFontText({
       ctx,
       text: config.text,
@@ -430,10 +427,9 @@ export function renderMessageWindow(
       x: textX,
       y: textY,
       colorSource,
-      // 字间距、行距与阴影对内置字体同样生效
+      // 行距与阴影对内置字体同样生效
       drawShadow: config.customFont.shadow,
       lineHeight: bitmapLineHeight(config),
-      letterSpacing: config.customFont.letterSpacing,
       fontId: resolveDefaultFontId(options.defaultBitmapFontId),
       onFillRegion: (region) => fillRegions.push(region),
     });

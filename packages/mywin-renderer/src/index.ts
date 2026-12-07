@@ -25,8 +25,6 @@ export {
   type TextColorSource,
 } from './engine/bitmapFontRenderer.js';
 export {
-  findNativePixelSize,
-  measureCustomFontTextBounds,
   renderCustomFontText,
   type CustomFontRenderOptions,
 } from './engine/customFontRenderer.js';

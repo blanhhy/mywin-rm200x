@@ -2,7 +2,7 @@
 //
 // 存在 Picture/.mywin/<完整文件名>.json 中，按图片完整文件名区分。
 // 只记录对这张图真正生效的信息：
-//   - 内置位图字体（family 为 null）时省略字体参数，此时字号/间距等不可调
+//   - 字体只记录字体替换、行距与阴影；字号/字间距等自由文本属性不再记录
 //   - 标准窗口时省略宽高与内边距，运行时被锁定
 //   - 背景只记录当前模式用到的字段
 //   - 未启用（或窗口尺寸下不可用）的脸图槽位省略
@@ -85,7 +85,7 @@ export interface PictureMeta {
   version: typeof META_VERSION;
   savedAt: number;
   text: string;
-  /** family 为 null 表示内置位图字体；字间距与阴影同样记录。旧文件省略该字段时取默认值 */
+  /** family 为 null 表示内置位图字体；行距与阴影同样记录。旧文件省略该字段时取默认值 */
   customFont?: CustomFontConfig;
   standardWindow: boolean;
   /** 仅非标准窗口时记录（标准窗口下尺寸与内边距被锁定） */
@@ -201,7 +201,7 @@ export function buildPictureMeta(
     version: META_VERSION,
     savedAt: Date.now(),
     text: config.text,
-    // 内置字体（family 为 null）也记录字间距与阴影，字段结构不变
+    // 内置字体（family 为 null）也记录行距与阴影，字段结构不变
     customFont: { ...config.customFont },
     standardWindow: config.standardWindow,
     ...(config.standardWindow ? {} : { width, height, padding: { ...config.padding } }),
@@ -347,10 +347,18 @@ export async function buildConfigFromMeta(
 ): Promise<RestoredPictureMeta> {
   const warnings: string[] = [];
 
-  // 字体：省略时即内置位图字体；导入的字体文件需要重新注册
-  let customFont: CustomFontConfig = DEFAULT_CONFIG.customFont;
+  // 字体：省略时即内置位图字体；导入的字体文件需要重新注册。
+  // 旧参数里的字号 / 字间距 / 像素完美已经不属于 RPG 文本，读取时直接丢弃。
+  let customFont: CustomFontConfig = { ...DEFAULT_CONFIG.customFont };
   if (meta.customFont) {
-    customFont = { ...DEFAULT_CONFIG.customFont, ...meta.customFont };
+    const raw = meta.customFont;
+    customFont = {
+      source: raw.source ?? 'local',
+      label: raw.label ?? '',
+      family: raw.family ?? null,
+      lineSpacing: raw.lineSpacing ?? DEFAULT_CONFIG.customFont.lineSpacing,
+      shadow: raw.shadow ?? DEFAULT_CONFIG.customFont.shadow,
+    };
     if (customFont.family && customFont.source === 'file') {
       try {
         await ensureFontLoaded(customFont.family);

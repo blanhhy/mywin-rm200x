@@ -230,28 +230,22 @@ export function measureBitmapTextBounds(
   text: string,
   fontId: BitmapFontId,
   lineHeight: number = RPG_CONSTANTS.LINE_HEIGHT,
-  letterSpacing: number = 0,
 ): { width: number; height: number } {
   const lines = parseText(text);
   let maxW = 0;
   for (const line of lines) {
     let w = 0;
-    let hasAdvance = false;
     for (const seg of line.segments) {
       if (seg.fillKind !== undefined) {
-        w += (seg.fillKind === 'half' ? RPG_CONSTANTS.HALF_WIDTH : 1) + letterSpacing;
-        hasAdvance = true;
+        w += seg.fillKind === 'half' ? RPG_CONSTANTS.HALF_WIDTH : 1;
         continue;
       }
       for (const ch of seg.text) {
         const code = ch.codePointAt(0) || 0;
         const { isFull } = findGlyph(fontId, code);
-        w += (isFull ? RPG_CONSTANTS.FULL_WIDTH : RPG_CONSTANTS.HALF_WIDTH) + letterSpacing;
-        hasAdvance = true;
+        w += isFull ? RPG_CONSTANTS.FULL_WIDTH : RPG_CONSTANTS.HALF_WIDTH;
       }
     }
-    // 行末不保留字间距（与自定义字体的测量逻辑一致）
-    if (hasAdvance) w -= letterSpacing;
     if (w > maxW) maxW = w;
   }
   // 最后一行只需 FONT_HEIGHT（12px），不需整行 lineHeight（16px）的行间距
@@ -278,10 +272,6 @@ export interface TextColorSource {
   getColorSrcPos: (index: number) => { x: number; y: number };
   /** 阴影色块在 System 图中的取样起点 */
   shadowSrcPos: { x: number; y: number };
-  /** 第 N 个配色的单色值（0xRRGGBB），自定义字体在 12px 时使用 */
-  getColorRGB: (index: number) => number;
-  /** 阴影色单色值（0xRRGGBB） */
-  shadowRGB: number;
 }
 
 export interface BitmapTextRenderOptions {
@@ -293,8 +283,6 @@ export interface BitmapTextRenderOptions {
   colorSource: TextColorSource | null;
   drawShadow?: boolean;
   lineHeight?: number;
-  /** 字间距（像素，可为负） */
-  letterSpacing?: number;
   fontId: BitmapFontId;
   /** 收集 \r / \p 标出的填充区域（画布坐标） */
   onFillRegion?: (region: FillRegion) => void;
@@ -318,7 +306,6 @@ export function renderBitmapText(opts: BitmapTextRenderOptions): void {
     colorSource,
     drawShadow = true,
     lineHeight = RPG_CONSTANTS.LINE_HEIGHT,
-    letterSpacing = 0,
     fontId,
     onFillRegion,
   } = opts;
@@ -341,7 +328,7 @@ export function renderBitmapText(opts: BitmapTextRenderOptions): void {
           w,
           h: RPG_CONSTANTS.FONT_HEIGHT + expandY * 2,
         });
-        curX += w + letterSpacing;
+        curX += w;
         continue;
       }
       // \c[RRGGBB] 显式颜色优先；没有 System 配色时用白色兜底
@@ -371,7 +358,7 @@ export function renderBitmapText(opts: BitmapTextRenderOptions): void {
           ctx.drawImage(shadowGlyph, curX + 1, lineY + 1);
         }
         ctx.drawImage(mainGlyph, curX, lineY);
-        curX += w + letterSpacing;
+        curX += w;
       }
     }
   }
@@ -383,7 +370,7 @@ export function renderBitmapText(opts: BitmapTextRenderOptions): void {
 //   \c[n] / \C[n]  颜色（n=0..19，>19 回到 0，空 [] 等价 \c[0]）
 //                   参数可以是 \v[n] 等运行时变量（如 \c[\v[2]]），
 //                   此时颜色静态不可知，保持当前颜色
-//                   取不到 System 配色（或字号非 12px）时回退白色
+//                   取不到 System 配色时回退白色
 //   \c[RRGGBB]      mywin 扩展：6 位 16 进制颜色（可带 #），直接用该颜色绘制
 //   \s[n] / \S[n]  文字速度        → 丢弃（静态展示无意义）
 //   \n[n] / \N[n]  角色名          → 保留原始代码
@@ -397,7 +384,7 @@ export function renderBitmapText(opts: BitmapTextRenderOptions): void {
 //   \_             半角空格        → ' '
 //   \>             加速显示        → 丢弃
 //   \<             减速显示        → 丢弃
-//   \r             mywin 专用填充分隔：占半角宽度（位图字体 6px，自定义字体为半字号），
+//   \r             mywin 专用填充分隔：固定占半角字宽 6px，
 //   \r[n]          带参数时区域高度上下各扩展 n 像素
 //   \p / \p[n]     mywin 专用填充分隔：占 1px 宽、字符高度，带参数同上
 //                  覆盖写模式下由调用方从参考图取该位置的像素

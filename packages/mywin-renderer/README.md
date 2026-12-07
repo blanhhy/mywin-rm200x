@@ -12,10 +12,17 @@ In scope (all of it is `renderMessageWindow`'s dependency graph):
 
 - 320×80 standard / custom-size message window: System image background, border, tile modes
 - built-in 12px bitmap fonts (ttyp0 / Shinonome / WQY / Baekmuk) and `$A`–`$z` ExFont glyphs
-- custom font rendering (size / letter spacing / line spacing / shadow / pixel perfect)
+- RPG font substitution: a 12px pixel font (e.g. SimSun) replaces the built-in bitmap font.
+  The renderer auto-detects the CSS size that produces 12px glyphs, always outputs 1-bit
+  glyphs, and only exposes line spacing and shadow as adjustable text settings
 - face graphic drawing
 - `\c[n]` System palette lookup plus the `\c[RRGGBB]` extension
 - color helpers and transparent-color inference (`parsePalette0` for indexed PNG/BMP)
+
+Text is RPG text, not a free-text object: glyph cells are fixed at 12px full / 6px half,
+control codes and ExFont apply, and the text is placed inside the message window. Arbitrary
+font sizes, letter spacing, free positioning, and free-text effects are intentionally out of
+scope.
 
 Out of scope (stays in the host app):
 
