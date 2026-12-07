@@ -133,14 +133,17 @@ export default function FontPicker({
   const handleRemoveFont = async (f: FontPickerValue) => {
     if (f.source === 'builtin') return;
     if (!confirm(`确定要移除字体"${f.label}"吗？`)) return;
-    if (f.source === 'file') {
-      await removeUserFont(f.family);
-    } else {
-      try {
+    setError(null);
+    try {
+      if (f.source === 'file') {
+        await removeUserFont(f.family);
+      } else {
         await forgetLocalFont(f.family);
-      } catch (e) {
-        setError(`移除本机字体记录失败：${e}`);
       }
+    } catch (e) {
+      // 持久化删除失败时保留列表项，避免下次启动又“复活”
+      setError(`移除字体失败：${e}`);
+      return;
     }
     removeCustomFont(f.family);
     if (selected?.family === f.family) setSelected(null);

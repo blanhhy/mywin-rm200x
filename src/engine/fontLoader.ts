@@ -56,8 +56,16 @@ function openDb(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => {
       const db = req.result;
-      // 未来版本升级时主动关闭旧连接，避免 upgrade 被阻塞
-      db.onversionchange = () => db.close();
+      // 未来版本升级时主动关闭旧连接，避免 upgrade 被阻塞；
+      // 关闭后必须清空连接缓存，否则后续事务会抛 InvalidStateError
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      // 连接被浏览器异常关闭时也重新建立
+      db.onclose = () => {
+        dbPromise = null;
+      };
       resolve(db);
     };
     req.onerror = () => {
@@ -160,6 +168,9 @@ export async function listStoredFonts(): Promise<CustomFontEntry[]> {
     ]);
     return [
       ...fileMeta.map((f) => ({ source: 'file' as const, label: f.label, family: f.family })),
+      // 本机字体不在启动时校验是否仍安装：
+      // document.fonts.check 对缺失字体也会返回 true，而 queryLocalFonts 需要权限。
+      // 字体被卸载后由 CSS 正常回退，列表项保留以便用户手动移除。
       ...localMeta.map((f) => ({ source: 'local' as const, label: f.label, family: f.family })),
     ];
   } catch (e) {
@@ -205,7 +216,8 @@ export async function importUserFont(file: File): Promise<CustomFontEntry> {
 
 /** 删除导入的字体（同时清理 IndexedDB 与已注册的 FontFace） */
 export async function removeUserFont(family: string): Promise<void> {
-  await deleteFont(family).catch((e) => console.warn('删除用户字体失败：', e));
+  // 删除失败时向上抛出，调用方据此保留列表项，避免 UI 与持久化数据不一致
+  await deleteFont(family);
   const face = registered.get(family);
   if (face) {
     document.fonts.delete(face);
