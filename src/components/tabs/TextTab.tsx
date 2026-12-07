@@ -17,10 +17,13 @@ export default function TextTab() {
   const [systemPickerOpen, setSystemPickerOpen] = useState(false);
   /** 当前正在为哪个回退链环节选择字体 */
   const [fontTarget, setFontTarget] = useState<BitmapFontId | null>(null);
+  /** 回退链默认只展示当前浏览器语言，展开后显示所有环节 */
+  const [chainExpanded, setChainExpanded] = useState(false);
 
   const font = config.customFont;
   const baseFontId = getDefaultBitmapFontId();
   const fontChain = getBitmapFontFallbackChain(baseFontId);
+  const visibleChain: readonly BitmapFontId[] = chainExpanded ? fontChain : [baseFontId];
 
   /** 取某个环节显式配置的替换字体；没有配置时为 null */
   const explicitReplacementFor = (id: BitmapFontId): FontPickerValue | null => {
@@ -162,11 +165,24 @@ export default function TextTab() {
       </div>
 
       <div className="field-group">
-        <label className="field-label">字体设置</label>
-        {fontChain.map((id) => {
+        <span className="field-label">字体设置</span>
+        {visibleChain.map((id, index) => {
           const entry = displayEntryFor(id);
           return (
             <div className="picker-row" key={id} style={{ marginBottom: 6 }}>
+              {index === 0 ? (
+                <button
+                  type="button"
+                  className="section-toggle"
+                  onClick={() => setChainExpanded((v) => !v)}
+                  title={chainExpanded ? '收起回退链' : '展开全部回退链'}
+                  aria-expanded={chainExpanded}
+                >
+                  {chainExpanded ? '▾' : '▸'}
+                </button>
+              ) : (
+                <span className="section-toggle-spacer" aria-hidden="true" />
+              )}
               <span className="field-label">
                 {BITMAP_FONT_LANGUAGE_LABELS[id]}
               </span>

@@ -266,6 +266,35 @@
   pointer-events: none;
 }
 
+/* 回退链行首的展开/收起按钮，以及其余行的等宽占位 */
+.section-toggle {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.section-toggle:hover {
+  background: var(--color-bg-elev-2);
+  color: var(--color-text);
+}
+
+.section-toggle-spacer {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+}
+
 /* 单行禁用：同一分组里只有这一行需要自定义字体 */
 .size-row.disabled,
 .checkbox-row.disabled {
