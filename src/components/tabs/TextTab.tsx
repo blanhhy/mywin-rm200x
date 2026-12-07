@@ -1,16 +1,44 @@
 import { useState } from 'react';
 import { useStore } from '../../store/useStore';
-import { DEFAULT_CONFIG, type SystemImageRef } from '../../types';
+import {
+  BITMAP_FONT_LABELS,
+  BITMAP_FONT_LANGUAGE_LABELS,
+  DEFAULT_CONFIG,
+  getBitmapFontFallbackChain,
+  getDefaultBitmapFontId,
+  type BitmapFontId,
+  type SystemImageRef,
+} from '../../types';
 import SystemPicker, { type SystemPickerValue } from '../pickers/SystemPicker';
 import FontPicker, { type FontPickerValue } from '../pickers/FontPicker';
 
 export default function TextTab() {
   const { config, updateConfig } = useStore();
   const [systemPickerOpen, setSystemPickerOpen] = useState(false);
-  const [fontPickerOpen, setFontPickerOpen] = useState(false);
+  /** 当前正在为哪个回退链环节选择字体 */
+  const [fontTarget, setFontTarget] = useState<BitmapFontId | null>(null);
 
   const font = config.customFont;
-  const fontSelected = font.family !== null;
+  const baseFontId = getDefaultBitmapFontId();
+  const fontChain = getBitmapFontFallbackChain(baseFontId);
+
+  /** 取某个环节显式配置的替换字体；没有配置时为 null */
+  const explicitReplacementFor = (id: BitmapFontId): FontPickerValue | null => {
+    const chained = font.chain?.[id];
+    if (chained?.family) return chained;
+    if (id === baseFontId && font.family) {
+      return { source: font.source, label: font.label, family: font.family };
+    }
+    return null;
+  };
+
+  /** 行内展示与选择器默认值：未替换时就是该环节对应的内置字体 */
+  const displayEntryFor = (id: BitmapFontId): FontPickerValue =>
+    explicitReplacementFor(id) ?? {
+      source: 'builtin',
+      label: `${BITMAP_FONT_LABELS[id]}`,
+      family: id,
+    };
 
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     updateConfig((c) => ({ ...c, text: e.target.value }));
@@ -28,22 +56,28 @@ export default function TextTab() {
   };
 
   const handleFontApply = (value: FontPickerValue) => {
-    updateConfig((c) => ({
-      ...c,
-      customFont: {
-        ...c.customFont,
-        source: value.source,
-        label: value.label,
-        family: value.family,
-      },
-    }));
-  };
-
-  const handleFontClear = () => {
-    updateConfig((c) => ({
-      ...c,
-      customFont: { ...c.customFont, source: 'local', label: '', family: null },
-    }));
+    if (!fontTarget) return;
+    const target = fontTarget;
+    updateConfig((c) => {
+      // 选回该环节自己的内置字体 = 恢复默认
+      const isDefaultBuiltin = value.source === 'builtin' && value.family === target;
+      const chain = { ...c.customFont.chain };
+      delete chain[target];
+      if (target === baseFontId) {
+        return {
+          ...c,
+          customFont: {
+            ...c.customFont,
+            source: isDefaultBuiltin ? 'local' : value.source,
+            label: isDefaultBuiltin ? '' : value.label,
+            family: isDefaultBuiltin ? null : value.family,
+            chain,
+          },
+        };
+      }
+      if (!isDefaultBuiltin) chain[target] = value;
+      return { ...c, customFont: { ...c.customFont, chain } };
+    });
   };
 
   const handleLineSpacing = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -128,28 +162,28 @@ export default function TextTab() {
       </div>
 
       <div className="field-group">
-        <label className="field-label">字体</label>
-        <div className="picker-row">
-          <button
-            type="button"
-            className="upload-btn"
-            onClick={() => setFontPickerOpen(true)}
-            style={{ flex: 1, justifyContent: 'space-between' }}
-          >
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {fontSelected ? font.label : '内置字体'}
-            </span>
-            <span style={{ color: 'var(--color-text-muted)' }}>选择…</span>
-          </button>
-          {fontSelected && (
-            <button type="button" className="upload-btn" onClick={handleFontClear}>清除</button>
-          )}
-        </div>
-        {fontSelected && (
-          <small className="field-hint">
-            替换字体需提供 12px 像素字形（如 SimSun、文泉驿点阵）；渲染器会自动检测原生像素尺寸。
-          </small>
-        )}
+        <label className="field-label">字体设置</label>
+        {fontChain.map((id) => {
+          const entry = displayEntryFor(id);
+          return (
+            <div className="picker-row" key={id} style={{ marginBottom: 6 }}>
+              <span className="field-label">
+                {BITMAP_FONT_LANGUAGE_LABELS[id]}
+              </span>
+              <button
+                type="button"
+                className="upload-btn"
+                onClick={() => setFontTarget(id)}
+                style={{ flex: 1, justifyContent: 'space-between' }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {entry.label}
+                </span>
+                <span style={{ color: 'var(--color-text-muted)' }}>选择…</span>
+              </button>
+            </div>
+          );
+        })}
       </div>
 
       <div className="field-group">
@@ -197,9 +231,9 @@ export default function TextTab() {
       />
 
       <FontPicker
-        open={fontPickerOpen}
-        currentFamily={font.family}
-        onClose={() => setFontPickerOpen(false)}
+        open={fontTarget !== null}
+        current={fontTarget ? displayEntryFor(fontTarget) : null}
+        onClose={() => setFontTarget(null)}
         onApply={handleFontApply}
       />
     </div>

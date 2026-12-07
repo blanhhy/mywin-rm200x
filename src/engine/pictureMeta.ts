@@ -9,7 +9,7 @@
 // 覆盖图片时同名参数会被一并覆盖；图片被单独删除时参数会成为孤儿，
 // 由后续的全量清理功能处理。
 
-import { computeWindowSize, loadImage } from './messageWindow';
+import { computeWindowSize, getDefaultBitmapFontId, loadImage } from './messageWindow';
 import { listAssets, resolveAssetUrl, type AssetCategory } from './assetLoader';
 import { ensureFontLoaded } from './fontLoader';
 import {
@@ -19,9 +19,13 @@ import {
   type Workspace,
 } from './workspace';
 import {
+  BITMAP_FONT_LABELS,
   DEFAULT_CONFIG,
   RPG_CONSTANTS,
+  isBitmapFontId,
+  type BitmapFontId,
   type CustomFontConfig,
+  type CustomFontEntry,
   type FaceSlot,
   type MessageWindowConfig,
   type Padding,
@@ -85,7 +89,7 @@ export interface PictureMeta {
   version: typeof META_VERSION;
   savedAt: number;
   text: string;
-  /** family 为 null 表示内置位图字体；行距与阴影同样记录。旧文件省略该字段时取默认值 */
+  /** family 为 null 表示主字体未替换；chain 按回退链环节记录替换。旧文件省略时取默认值 */
   customFont?: CustomFontConfig;
   standardWindow: boolean;
   /** 仅非标准窗口时记录（标准窗口下尺寸与内边距被锁定） */
@@ -366,6 +370,48 @@ export async function buildConfigFromMeta(
         warnings.push(`无法加载字体「${customFont.label || customFont.family}」`);
         customFont = { ...customFont, family: null };
       }
+    } else if (
+      customFont.source === 'builtin' &&
+      customFont.family &&
+      !isBitmapFontId(customFont.family)
+    ) {
+      customFont = { ...customFont, source: 'local', label: '', family: null };
+    }
+
+    // 回退链环节的替换字体：逐个校验并注册，失败时丢弃该环节
+    const chain: Partial<Record<BitmapFontId, CustomFontEntry>> = {};
+    for (const [key, value] of Object.entries(raw.chain ?? {})) {
+      if (!(key in BITMAP_FONT_LABELS)) continue;
+      const entry = value as CustomFontEntry | undefined;
+      if (!entry?.family) continue;
+      if (entry.source === 'file') {
+        try {
+          await ensureFontLoaded(entry.family);
+        } catch {
+          warnings.push(`无法加载字体「${entry.label || entry.family}」`);
+          continue;
+        }
+      } else if (entry.source === 'builtin') {
+        // 非法 ID，或选回该环节自己的内置字体（等价于默认）时丢弃
+        if (!isBitmapFontId(entry.family) || entry.family === key) continue;
+      }
+      chain[key as BitmapFontId] = {
+        source:
+          entry.source === 'file'
+            ? 'file'
+            : entry.source === 'builtin'
+              ? 'builtin'
+              : 'local',
+        label: entry.label || entry.family,
+        family: entry.family,
+      };
+    }
+    customFont = { ...customFont, chain };
+
+    // 主字体选回当前语言的基准内置字体时，等价于没有替换
+    const baseFontId = getDefaultBitmapFontId();
+    if (customFont.source === 'builtin' && customFont.family === baseFontId) {
+      customFont = { ...customFont, source: 'local', label: '', family: null };
     }
   }
 

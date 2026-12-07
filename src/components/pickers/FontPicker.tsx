@@ -11,7 +11,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Modal from '../Modal';
 import { ensureFontLoaded, importUserFont, removeUserFont } from '../../engine/fontLoader';
 import { useStore } from '../../store/useStore';
-import type { CustomFontEntry } from '../../types';
+import {
+  BUILTIN_FONT_ENTRIES,
+  renderBitmapText,
+  type BitmapFontId,
+  type CustomFontEntry,
+} from '../../types';
 
 interface LocalFontData {
   family: string;
@@ -30,15 +35,15 @@ export type FontPickerValue = CustomFontEntry;
 
 export interface FontPickerProps {
   open: boolean;
-  /** 当前已应用的字体族名（用于打开时定位到该项） */
-  currentFamily?: string | null;
+  /** 当前已应用的字体（用于打开时定位到该项） */
+  current?: FontPickerValue | null;
   onClose: () => void;
   onApply: (value: FontPickerValue) => void;
 }
 
 export default function FontPicker({
   open,
-  currentFamily = null,
+  current = null,
   onClose,
   onApply,
 }: FontPickerProps) {
@@ -72,10 +77,8 @@ export default function FontPicker({
     }
     if (openedRef.current) return;
     openedRef.current = true;
-    setSelected(
-      currentFamily ? (fonts.find((f) => f.family === currentFamily) ?? null) : null,
-    );
-  }, [open, currentFamily, fonts]);
+    setSelected(current ?? null);
+  }, [open, current, fonts]);
 
   // 打开时把这个字体滚动到列表可视区域，之后不再跟随滚动
   useLayoutEffect(() => {
@@ -84,7 +87,7 @@ export default function FontPicker({
       return;
     }
     if (initialScrollDoneRef.current) return;
-    if (!currentFamily || !selected || selected.family !== currentFamily) return;
+    if (!current || !selected || selected.source !== current.source || selected.family !== current.family) return;
     const list = listRef.current;
     const item = selectedItemRef.current;
     if (!list || !item) return;
@@ -92,10 +95,12 @@ export default function FontPicker({
     const itemRect = item.getBoundingClientRect();
     list.scrollTop += itemRect.top - listRect.top - (list.clientHeight - itemRect.height) / 2;
     initialScrollDoneRef.current = true;
-  }, [open, currentFamily, selected]);
+  }, [open, current, selected]);
 
   const localSupported =
     typeof window !== 'undefined' && typeof window.queryLocalFonts === 'function';
+
+  const allFonts = [...BUILTIN_FONT_ENTRIES, ...fonts];
 
   const handleAddLocal = (items: FontPickerValue[]) => {
     addCustomFonts(items);
@@ -118,6 +123,7 @@ export default function FontPicker({
    * 导入的字体同时清理持久化数据；本机字体只是移出可用列表，不动系统安装
    */
   const handleRemoveFont = async (f: FontPickerValue) => {
+    if (f.source === 'builtin') return;
     if (!confirm(`确定要移除字体"${f.label}"吗？`)) return;
     if (f.source === 'file') await removeUserFont(f.family);
     removeCustomFont(f.family);
@@ -169,9 +175,9 @@ export default function FontPicker({
         <div className="asset-list" ref={listRef}>
           <div className="asset-list-header">
             <span>字体</span>
-            <span>{fonts.length}</span>
+            <span>{allFonts.length}</span>
           </div>
-          {fonts.map((f) => (
+          {allFonts.map((f) => (
             <div
               key={`${f.source}:${f.family}`}
               ref={
@@ -187,28 +193,23 @@ export default function FontPicker({
             >
               <span className="asset-name">{f.label}</span>
               <span className={`asset-tag ${f.source === 'file' ? 'tag-workspace' : ''}`}>
-                {f.source === 'local' ? '本机' : '文件'}
+                {f.source === 'builtin' ? '内置' : f.source === 'local' ? '本机' : '文件'}
               </span>
-              <button
-                className="modal-close"
-                style={{ width: 18, height: 18, fontSize: 13, marginLeft: 4 }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleRemoveFont(f);
-                }}
-                title="移除"
-              >
-                ×
-              </button>
+              {f.source !== 'builtin' && (
+                <button
+                  className="modal-close"
+                  style={{ width: 18, height: 18, fontSize: 13, marginLeft: 4 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleRemoveFont(f);
+                  }}
+                  title="移除"
+                >
+                  ×
+                </button>
+              )}
             </div>
           ))}
-          {fonts.length === 0 && (
-            <div className="font-list-empty">
-              {localSupported
-                ? '还没有字体。请导入字体文件或添加本机字体'
-                : '还没有字体。请导入字体文件'}
-            </div>
-          )}
           <div className="font-add-row">
             <button className="asset-add-btn" onClick={() => fileInputRef.current?.click()}>
               + 导入字体文件…
@@ -234,16 +235,28 @@ export default function FontPicker({
         <div className="asset-detail">
           {error && <div className="warning-banner">{error}</div>}
           {selected ? (
-            <>
-              <div className="font-preview" style={{ fontFamily: `"${selected.family}"` }}>
-                <div style={{ fontSize: 24 }}>你好，世界！</div>
-                <div style={{ fontSize: 16 }}>Hello World! 0123456789</div>
-              </div>
-              <div className="asset-info">
-                <span>来源：{selected.source === 'local' ? '本机已安装字体' : '字体文件'}</span>
-                <span>名称：{selected.label}</span>
-              </div>
-            </>
+            selected.source === 'builtin' ? (
+              <>
+                <div className="font-preview">
+                  <BitmapFontPreview fontId={selected.family as BitmapFontId} />
+                </div>
+                <div className="asset-info">
+                  <span>来源：内置位图字体</span>
+                  <span>名称：{selected.label}</span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="font-preview" style={{ fontFamily: `"${selected.family}"` }}>
+                  <div style={{ fontSize: 24 }}>你好，世界！</div>
+                  <div style={{ fontSize: 16 }}>Hello World! 0123456789</div>
+                </div>
+                <div className="asset-info">
+                  <span>来源：{selected.source === 'local' ? '本机已安装字体' : '字体文件'}</span>
+                  <span>名称：{selected.label}</span>
+                </div>
+              </>
+            )
           ) : (
             <div className="font-preview-empty">从左侧选择一个字体</div>
           )}
@@ -263,6 +276,39 @@ interface LocalFontPickerProps {
   open: boolean;
   onClose: () => void;
   onAdd: (items: FontPickerValue[]) => void;
+}
+
+/** 内置位图字体预览：直接用位图字形渲染一段样字 */
+function BitmapFontPreview({ fontId }: { fontId: BitmapFontId }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    canvas.width = 260;
+    canvas.height = 44;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#1e1e1e';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    renderBitmapText({
+      ctx,
+      text: '你好，世界！\nHello World!',
+      x: 4,
+      y: 4,
+      colorSource: null,
+      drawShadow: false,
+      lineHeight: 16,
+      fontId,
+    });
+  }, [fontId]);
+
+  return (
+    <canvas
+      ref={ref}
+      style={{ width: 260, height: 44, imageRendering: 'pixelated', borderRadius: 4 }}
+    />
+  );
 }
 
 /** 二级弹窗：从本机已安装字体里挑选，可多选 */

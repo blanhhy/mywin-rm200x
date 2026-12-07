@@ -8,18 +8,53 @@
 //   ttyp0 → Shinonome Gothic → WQY → 替换字符
 //   Shinonome Gothic → Baekmuk → WQY → 替换字符
 
-import { RPG_CONSTANTS, DEFAULT_TEXT_RGB } from '../types/index.js';
+import {
+  RPG_CONSTANTS,
+  DEFAULT_TEXT_RGB,
+  type BitmapFontId,
+  type CustomFontEntry,
+} from '../types/index.js';
 import { BITMAP_FONTS, type BitmapFontData } from './bitmap-fonts/index.js';
 import { isExFontCode, getExFontGlyphData, EXFONT_BASE } from './exfont.js';
 
-/** 位图字体标识符 */
-export type BitmapFontId =
-  | 'rmg2000'
-  | 'ttyp0'
-  | 'shinonomeGothic'
-  | 'shinonomeMincho'
-  | 'wqy'
-  | 'baekmuk';
+/** 位图字体显示名（用于字体选择器候选） */
+export const BITMAP_FONT_LABELS: Record<BitmapFontId, string> = {
+  rmg2000: 'RMG2000',
+  ttyp0: 'ttyp0',
+  shinonomeGothic: '東雲ゴシック',
+  shinonomeMincho: '東雲明朝',
+  wqy: '文泉驿点阵宋体',
+  baekmuk: '백묵 바탕',
+};
+
+/**
+ * 位图字体对应的目标语言（用于回退链行标签）
+ *
+ * 同一时间的回退链上不会出现两个同语言字体，
+ * 所以行标签只显示语言，字体名留给右侧的当前选择。
+ */
+export const BITMAP_FONT_LANGUAGE_LABELS: Record<BitmapFontId, string> = {
+  rmg2000: '西文',
+  ttyp0: '西文',
+  shinonomeGothic: '日文',
+  shinonomeMincho: '日文',
+  wqy: '中文',
+  baekmuk: '韩文',
+};
+
+/** 字体选择器里的内置位图字体候选项 */
+export const BUILTIN_FONT_ENTRIES: CustomFontEntry[] = (
+  Object.keys(BITMAP_FONT_LABELS) as BitmapFontId[]
+).map((id) => ({
+  source: 'builtin',
+  label: `${BITMAP_FONT_LABELS[id]}`,
+  family: id,
+}));
+
+/** 判断字符串是否为内置位图字体 ID */
+export function isBitmapFontId(value: string): value is BitmapFontId {
+  return Object.prototype.hasOwnProperty.call(BITMAP_FONT_LABELS, value);
+}
 
 /** 替换字符的字形（找不到时显示的菱形） */
 const REPLACEMENT_GLYPH_DATA = new Uint16Array([96, 240, 504, 924, 1902, 3967, 4031, 1982, 1020, 440, 240, 96]);
@@ -71,27 +106,34 @@ const FALLBACK_CHAIN: Record<BitmapFontId, BitmapFontId[]> = {
   baekmuk: ['baekmuk', 'wqy'],
 };
 
+/** 取得某个位图字体的回退链（只读） */
+export function getBitmapFontFallbackChain(fontId: BitmapFontId): readonly BitmapFontId[] {
+  return FALLBACK_CHAIN[fontId];
+}
+
 /** 字形查找结果 */
 interface GlyphResult {
   /** 像素数据：12 行，每行一个 uint16（bit 0 = 最左列） */
   data: Uint16Array | number[];
   /** 是否全角（true=12px 宽，false=6px 宽） */
   isFull: boolean;
+  /** 实际命中的位图字体；ExFont 或替换字符为 null */
+  sourceFontId: BitmapFontId | null;
 }
 
 /**
  * 查找字形：在回退链中依次查找
  * ExFont 码点（U+F000..U+F033）直接从 exfont.png 提取，不经过位图字体回退链
  */
-function findGlyph(fontId: BitmapFontId, code: number): GlyphResult {
+export function findGlyph(fontId: BitmapFontId, code: number): GlyphResult {
   // ExFont 字形：从 exfont.png 提取 1-bit mask
   if (isExFontCode(code)) {
     const data = getExFontGlyphData(code);
     if (data) {
-      return { data, isFull: true }; // ExFont 字形固定 12×12（全角宽度）
+      return { data, isFull: true, sourceFontId: null }; // ExFont 字形固定 12×12（全角宽度）
     }
     // exfont 未加载时回退到替换字符
-    return { data: REPLACEMENT_GLYPH_DATA, isFull: REPLACEMENT_IS_FULL };
+    return { data: REPLACEMENT_GLYPH_DATA, isFull: REPLACEMENT_IS_FULL, sourceFontId: null };
   }
 
   const chain = FALLBACK_CHAIN[fontId];
@@ -105,11 +147,11 @@ function findGlyph(fontId: BitmapFontId, code: number): GlyphResult {
       // 提取 12 行像素数据
       const offset = idx * 12;
       const data = font.pixels.subarray(offset, offset + 12);
-      return { data, isFull };
+      return { data, isFull, sourceFontId: fid };
     }
   }
   // 回退到替换字符
-  return { data: REPLACEMENT_GLYPH_DATA, isFull: REPLACEMENT_IS_FULL };
+  return { data: REPLACEMENT_GLYPH_DATA, isFull: REPLACEMENT_IS_FULL, sourceFontId: null };
 }
 
 // === 字形缓存 ===
@@ -142,7 +184,7 @@ const GLYPH_CACHE_MAX = 8192;
  * @param fontId 位图字体 ID
  * @param solidRGB 显式颜色 0xRRGGBB；提供时忽略 srcX / srcY
  */
-function getBitmapGlyph(
+export function getBitmapGlyph(
   ch: string,
   srcX: number,
   srcY: number,

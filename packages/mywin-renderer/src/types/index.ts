@@ -46,6 +46,15 @@ export const RPG_CONSTANTS = {
 /** 文字兜底色：白色（没有 System 配色时使用） */
 export const DEFAULT_TEXT_RGB = 0xffffff;
 
+/** 内置位图字体标识符 */
+export type BitmapFontId =
+  | 'rmg2000'
+  | 'ttyp0'
+  | 'shinonomeGothic'
+  | 'shinonomeMincho'
+  | 'wqy'
+  | 'baekmuk';
+
 export type BackgroundMode = 'transparent' | 'solid' | 'mask' | 'system' | 'image';
 
 export type StretchMode = 'stretch' | 'tile';
@@ -136,28 +145,37 @@ export function createSingleFaceSlots(options: {
  * 渲染器会自动检测能产生 12px 字形的 CSS 字号，
  * 因为有的字体在 CSS 12px 下并不落在 12×12 网格上。
  *
- * family 为 null 时表示使用内置 12px 位图字体。
+ * 主字段 family 替换当前语言的基准字体；回退链其他环节用 chain 单独替换。
+ * 两者都为空时使用内置 12px 位图字体。
  */
 export interface CustomFontConfig {
-  /** 字体来源：本机已安装字体 / 导入的字体文件 */
-  source: 'local' | 'file';
-  /** 展示名（本机字体为族名，文件字体为文件名） */
+  /** 字体来源：本机已安装字体 / 导入的字体文件 / 内置位图字体 */
+  source: 'local' | 'file' | 'builtin';
+  /** 展示名（本机字体为族名，文件字体为文件名，内置字体为显示名） */
   label: string;
-  /** CSS font-family 名；null 表示未使用自定义字体 */
+  /** CSS font-family 名；内置位图字体时是 BitmapFontId；null 表示未使用替换字体 */
   family: string | null;
   /** 行间距（像素，行高 = 12 + 行间距） */
   lineSpacing: number;
   /** 是否绘制阴影 */
   shadow: boolean;
+  /**
+   * 按位图回退链环节替换字体
+   *
+   * 键是内置位图字体 ID；值是该环节要替换成的字体。
+   * 未设置的环节继续使用内置位图字形。
+   * 主字段 family 作用于当前语言的基准字体（回退链第一项）。
+   */
+  chain?: Partial<Record<BitmapFontId, CustomFontEntry>>;
 }
 
-/** 已添加到字体选择器列表的字体条目 */
+/** 字体选择器里的字体条目（含内置位图字体） */
 export interface CustomFontEntry {
-  /** 字体来源：本机已安装字体 / 导入的字体文件 */
-  source: 'local' | 'file';
-  /** 展示名（本机字体为族名，文件字体为文件名） */
+  /** 字体来源：本机已安装字体 / 导入的字体文件 / 内置位图字体 */
+  source: 'local' | 'file' | 'builtin';
+  /** 展示名（本机字体为族名，文件字体为文件名，内置字体为显示名） */
   label: string;
-  /** CSS font-family 名 */
+  /** CSS font-family 名；内置位图字体时是 BitmapFontId */
   family: string;
 }
 

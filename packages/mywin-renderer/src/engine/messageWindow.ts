@@ -3,14 +3,19 @@
 
 import {
   RPG_CONSTANTS,
+  type BitmapFontId,
   type MessageWindowConfig,
   type LoadedImage,
   type FaceSlot,
 } from '../types/index.js';
 import { SystemImageRenderer, InferredImageRenderer, getSystemImageRenderer, type WindowRenderer } from './systemImage.js';
 import { applyTransparentColor, parseColor } from './colorUtils.js';
-import { renderBitmapText, measureBitmapTextBounds, type BitmapFontId, type FillRegion, type TextColorSource } from './bitmapFontRenderer.js';
-import { renderCustomFontText, measureCustomFontTextBounds } from './customFontRenderer.js';
+import { renderBitmapText, measureBitmapTextBounds, type FillRegion, type TextColorSource } from './bitmapFontRenderer.js';
+import {
+  hasCustomFontReplacement,
+  measureCustomFontTextBounds,
+  renderCustomFontText,
+} from './customFontRenderer.js';
 
 export type { FillRegion };
 
@@ -55,14 +60,11 @@ export function computeWindowSize(
       height: RPG_CONSTANTS.MESSAGE_BOX_HEIGHT,
     };
   }
-  // 自适应或数值
-  const textBounds = config.customFont.family
-    ? measureCustomFontTextBounds(config.text, config.customFont)
-    : measureBitmapTextBounds(
-        config.text,
-        resolveDefaultFontId(options.defaultBitmapFontId),
-        bitmapLineHeight(config),
-      );
+  // 自适应或数值：字体替换若改变了字形格，按替换后的实际宽度计算
+  const fontId = getDefaultBitmapFontId(options.defaultBitmapFontId);
+  const textBounds = hasCustomFontReplacement(config.customFont)
+    ? measureCustomFontTextBounds(config.text, config.customFont, fontId)
+    : measureBitmapTextBounds(config.text, fontId, bitmapLineHeight(config));
   // 左右脸图各自占用的宽度（右侧只有脸图 + 左间距，文字从 0 开始）
   const faceWidth =
     (config.faceLeft.enabled
@@ -406,15 +408,17 @@ export function renderMessageWindow(
 
   const textX = contentX + getTextStartX(config, facesAvailable);
   const textY = contentY;
+  const baseFontId = getDefaultBitmapFontId(options.defaultBitmapFontId);
 
-  if (config.customFont.family) {
-    // 替换字体：行距/阴影可调，始终使用 System 色盘
+  if (hasCustomFontReplacement(config.customFont)) {
+    // 替换字体：按回退链环节替换，行距/阴影可调，始终使用 System 色盘
     renderCustomFontText({
       ctx,
       text: config.text,
       x: textX,
       y: textY,
       font: config.customFont,
+      bitmapFontId: baseFontId,
       colorSource,
       onFillRegion: (region) => fillRegions.push(region),
     });
@@ -430,7 +434,7 @@ export function renderMessageWindow(
       // 行距与阴影对内置字体同样生效
       drawShadow: config.customFont.shadow,
       lineHeight: bitmapLineHeight(config),
-      fontId: resolveDefaultFontId(options.defaultBitmapFontId),
+      fontId: baseFontId,
       onFillRegion: (region) => fillRegions.push(region),
     });
   }
@@ -447,7 +451,7 @@ export function renderMessageWindow(
  * - 韩文：Baekmuk
  * - 其他：ttyp0（RM2000 兼容）
  */
-function resolveDefaultFontId(fontId?: BitmapFontId): BitmapFontId {
+export function getDefaultBitmapFontId(fontId?: BitmapFontId): BitmapFontId {
   if (fontId) return fontId;
   const lang = typeof navigator === 'undefined' ? 'en' : navigator.language;
 

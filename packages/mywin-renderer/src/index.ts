@@ -2,6 +2,7 @@ export * from './types/index.js';
 
 export {
   computeWindowSize,
+  getDefaultBitmapFontId,
   loadImage,
   loadImageBitmap,
   renderMessageWindow,
@@ -15,11 +16,15 @@ export {
   type WindowRenderer,
 } from './engine/systemImage.js';
 export {
+  BITMAP_FONT_LABELS,
+  BITMAP_FONT_LANGUAGE_LABELS,
+  BUILTIN_FONT_ENTRIES,
   clearBitmapGlyphCache,
+  getBitmapFontFallbackChain,
+  isBitmapFontId,
   measureBitmapTextBounds,
   parseText,
   renderBitmapText,
-  type BitmapFontId,
   type BitmapTextRenderOptions,
   type FillRegion,
   type TextColorSource,

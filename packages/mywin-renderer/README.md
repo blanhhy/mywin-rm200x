@@ -12,9 +12,11 @@ In scope (all of it is `renderMessageWindow`'s dependency graph):
 
 - 320×80 standard / custom-size message window: System image background, border, tile modes
 - built-in 12px bitmap fonts (ttyp0 / Shinonome / WQY / Baekmuk) and `$A`–`$z` ExFont glyphs
-- RPG font substitution: a 12px pixel font (e.g. SimSun) replaces the built-in bitmap font.
-  The renderer auto-detects the CSS size that produces 12px glyphs, always outputs 1-bit
-  glyphs, and only exposes line spacing and shadow as adjustable text settings
+- RPG font substitution per fallback-chain link: each bitmap font in the fallback chain
+  (e.g. WQY for Chinese, Shinonome Gothic for Japanese/Latin, Baekmuk for Korean) can be
+  replaced by a 12px pixel font. Unset links keep the built-in bitmap glyph. The renderer
+  auto-detects the CSS size that produces 12px glyphs, always outputs 1-bit glyphs, and
+  only exposes line spacing and shadow as adjustable text settings
 - face graphic drawing
 - `\c[n]` System palette lookup plus the `\c[RRGGBB]` extension
 - color helpers and transparent-color inference (`parsePalette0` for indexed PNG/BMP)

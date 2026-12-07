@@ -1,5 +1,6 @@
 export {
   computeWindowSize,
+  getDefaultBitmapFontId,
   loadImage,
   loadImageBitmap,
   renderMessageWindow,
