@@ -1,7 +1,9 @@
-// 字体文件注册与持久化
+// 字体持久化
 //
 // 导入的字体文件与 User 级素材行为一致：
 //   导入后进入字体列表、刷新页面仍在、可删除。
+// 本机字体只保存元数据（family / label），下次启动时直接恢复到列表；
+// 字体本身仍由系统提供，不复制二进制。
 // 字体文件动辄数 MB，base64 后超出了 localStorage 配额，所以二进制放在 IndexedDB。
 //
 // 内存占用上做懒加载：启动时只读元数据（family / label）建列表，
@@ -10,11 +12,13 @@
 import type { CustomFontEntry } from '../types';
 
 const DB_NAME = 'mywin-user-fonts';
-const DB_VERSION = 2;
+const DB_VERSION = 4;
 /** 字体数据：family -> { family, label, data } */
 const FONT_STORE = 'fonts';
-/** 字体元数据：family -> { family, label } */
+/** 导入字体的元数据：family -> { family, label } */
 const META_STORE = 'meta';
+/** 本机字体的元数据：family -> { family, label } */
+const LOCAL_STORE = 'local';
 
 interface StoredFont {
   family: string;
@@ -46,8 +50,16 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(META_STORE)) {
         db.createObjectStore(META_STORE, { keyPath: 'family' });
       }
+      if (!db.objectStoreNames.contains(LOCAL_STORE)) {
+        db.createObjectStore(LOCAL_STORE, { keyPath: 'family' });
+      }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // 未来版本升级时主动关闭旧连接，避免 upgrade 被阻塞
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
     req.onerror = () => {
       dbPromise = null;
       reject(req.error);
@@ -69,6 +81,16 @@ async function getAllMeta(): Promise<StoredFontMeta[]> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const req = db.transaction(META_STORE, 'readonly').objectStore(META_STORE).getAll();
+    req.onsuccess = () => resolve(req.result as StoredFontMeta[]);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/** 只读取本机字体元数据 */
+async function getAllLocalMeta(): Promise<StoredFontMeta[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(LOCAL_STORE, 'readonly').objectStore(LOCAL_STORE).getAll();
     req.onsuccess = () => resolve(req.result as StoredFontMeta[]);
     req.onerror = () => reject(req.error);
   });
@@ -100,6 +122,27 @@ async function deleteFont(family: string): Promise<void> {
   await done(tx);
 }
 
+/** 记住选中的本机字体（只存元数据，不复制字体文件） */
+export async function rememberLocalFonts(entries: CustomFontEntry[]): Promise<void> {
+  const locals = entries.filter((e) => e.source === 'local');
+  if (locals.length === 0) return;
+  const db = await openDb();
+  const tx = db.transaction(LOCAL_STORE, 'readwrite');
+  const store = tx.objectStore(LOCAL_STORE);
+  for (const font of locals) {
+    store.put({ family: font.family, label: font.label } satisfies StoredFontMeta);
+  }
+  await done(tx);
+}
+
+/** 从持久化列表移除本机字体 */
+export async function forgetLocalFont(family: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(LOCAL_STORE, 'readwrite');
+  tx.objectStore(LOCAL_STORE).delete(family);
+  await done(tx);
+}
+
 /** 把字体二进制注册为可用的 font-family */
 async function registerFace(family: string, data: ArrayBuffer): Promise<void> {
   const face = new FontFace(family, data);
@@ -111,8 +154,14 @@ async function registerFace(family: string, data: ArrayBuffer): Promise<void> {
 /** 启动时恢复字体列表（只读元数据，不加载字体文件） */
 export async function listStoredFonts(): Promise<CustomFontEntry[]> {
   try {
-    const meta = await getAllMeta();
-    return meta.map((f) => ({ source: 'file' as const, label: f.label, family: f.family }));
+    const [fileMeta, localMeta] = await Promise.all([
+      getAllMeta().catch(() => [] as StoredFontMeta[]),
+      getAllLocalMeta().catch(() => [] as StoredFontMeta[]),
+    ]);
+    return [
+      ...fileMeta.map((f) => ({ source: 'file' as const, label: f.label, family: f.family })),
+      ...localMeta.map((f) => ({ source: 'local' as const, label: f.label, family: f.family })),
+    ];
   } catch (e) {
     console.warn('读取用户字体失败：', e);
     return [];

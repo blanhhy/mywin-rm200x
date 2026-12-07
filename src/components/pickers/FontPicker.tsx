@@ -9,7 +9,13 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Modal from '../Modal';
-import { ensureFontLoaded, importUserFont, removeUserFont } from '../../engine/fontLoader';
+import {
+  ensureFontLoaded,
+  forgetLocalFont,
+  importUserFont,
+  rememberLocalFonts,
+  removeUserFont,
+} from '../../engine/fontLoader';
 import { useStore } from '../../store/useStore';
 import {
   BUILTIN_FONT_ENTRIES,
@@ -105,6 +111,8 @@ export default function FontPicker({
   const handleAddLocal = (items: FontPickerValue[]) => {
     addCustomFonts(items);
     if (items.length > 0) setSelected(items[0]);
+    // 本机字体只记元数据，下次启动直接恢复列表
+    void rememberLocalFonts(items).catch((e) => setError(`保存本机字体失败：${e}`));
   };
 
   const handleImportFile = async (file: File) => {
@@ -125,7 +133,15 @@ export default function FontPicker({
   const handleRemoveFont = async (f: FontPickerValue) => {
     if (f.source === 'builtin') return;
     if (!confirm(`确定要移除字体"${f.label}"吗？`)) return;
-    if (f.source === 'file') await removeUserFont(f.family);
+    if (f.source === 'file') {
+      await removeUserFont(f.family);
+    } else {
+      try {
+        await forgetLocalFont(f.family);
+      } catch (e) {
+        setError(`移除本机字体记录失败：${e}`);
+      }
+    }
     removeCustomFont(f.family);
     if (selected?.family === f.family) setSelected(null);
   };
